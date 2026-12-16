@@ -392,7 +392,8 @@ def main():
         "--type",
         choices=["pre", "intra1", "intra2", "close", "midterm", "longterm",
                  "strategy", "thesis", "attribution",
-                 "dart", "price-alert", "weekly", "trend", "monthly", "us-invest"],
+                 "dart", "price-alert", "weekly", "trend", "monthly", "us-invest",
+                 "ai-investor-decide", "ai-investor-settle", "ai-investor-report"],
         default="pre",
         help="실행 타입 (기본: pre)",
     )
@@ -547,6 +548,21 @@ def main():
         init_db()
     except Exception as e:
         logger.warning("DB 초기화 경고: %s", e)
+
+    # ── AI 투자자 모의투자 실험 (2026-12-16, 텔레그램 미발송) ─────
+    if args.type in ("ai-investor-decide", "ai-investor-settle", "ai-investor-report"):
+        from services import ai_investor
+        if args.type == "ai-investor-decide":
+            res = ai_investor.run_decide()
+        elif args.type == "ai-investor-settle":
+            res = ai_investor.run_settle()
+        else:
+            console.print(ai_investor.build_report())
+            return
+        console.print(f"[cyan]{args.type}: {res['status']} — {res['detail']}[/cyan]")
+        if res["status"] == "fail":
+            sys.exit(1)
+        return
 
     # ── 투자관 / 귀인 분석 (독립 실행) ─────────────────────
     if args.type == "thesis":

@@ -169,6 +169,16 @@ pass/fail 임계값을 걸면 오판만 낸다. 대신 과거 추천이 실제�
 
 **기능 이력(무엇이 어디 있나)**: 판단력 보강 8종·학습 고리·자문 역량 18종·리서치 인텔리전스·공식 통계·종목 판단서(`--thesis`)·전방위 스크리닝·업종 온도계·업종 전망 엔진·후보 행동안의 설계 경위와 실측 수치는 모두 [docs/CLAUDE_HISTORY.md](docs/CLAUDE_HISTORY.md)에 있다.
 
+## AI 투자자 모의투자 실험 (2026-12-16 추가 — 스케줄 미등록, 수동 실행만)
+- 목적: AI가 직접 투자자가 되어 6개월 모의투자 → 실력 vs 운 검증. 코드: `services/ai_investor.py`(오케스트레이터·지표),
+  `services/paper_ledger.py`(자체 장부: 시가 체결·수수료 0.015%·거래세 0.20%·슬리피지 0.05%), `agents/ai_investor_agent.py`(목표 비중만 결정),
+  `clients/kis_paper_client.py`(모의투자 서버 고정, 별도 키 `KIS_PAPER_*`, 주문 스위치 `AI_INVESTOR_PAPER_ORDERS`).
+- **실계좌와 격리**: `ENABLE_KIS_TRADING`을 켜지 말 것(기존 실계좌 자동매매 경로가 살아남). 모의 주문은 PaperKISClient만 쓴다.
+- 비교군: 무작위 대조군 20개(같은 풀·같은 종목 수·같은 교체 수, 날짜별 고정 시드), 069500 단순보유, KOSPI, 기준금리 누적.
+- 실험 설정은 첫 판단 때 `system_settings`(`ai_investor.config`)에 고정 — 사후 변경 금지. 판단은 장 전에 `ai_inv_decisions`에 사전 기록.
+- 수동: `python main.py --type ai-investor-decide|ai-investor-settle|ai-investor-report`.
+- 스케줄 등록(평일 08:30 decide·16:30 settle) 시 절대원칙 5번대로 `_EXPECTED_BY_WEEKDAY`·`tests/test_job_ledger.py` 갱신, 텔레그램 발송 추가 시 `claim_report_slot` 필수 — 둘 다 사용자 승인 후.
+
 ## 장애 대응 런북
 
 - **08:05 헬스체크 경보 수신 시**: ① Render 대시보드에서 서비스 상태 확인(슬립/크래시)

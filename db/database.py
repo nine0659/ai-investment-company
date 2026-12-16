@@ -712,6 +712,65 @@ report_analysis = Table("report_analysis", metadata,
     UniqueConstraint("source", "link", name="uq_report_analysis_source_link"),
 )
 
+# ── AI 투자자 모의투자 실험 (2026-12-16) ─────────────────────────────
+# portfolio: "ai"(AI 투자자) | "rand_00"~"rand_19"(무작위 대조군) | "etf"(KOSPI200 ETF 단순보유)
+# 판단(decisions)은 장 시작 전에 기록돼 created_at이 사후 수정 불가한 '사전 기록'이 된다.
+ai_inv_decisions = Table("ai_inv_decisions", metadata,
+    Column("id",           Integer, primary_key=True, autoincrement=True),
+    Column("date",         Text,    nullable=False),
+    Column("portfolio",    Text,    nullable=False),
+    Column("status",       Text,    nullable=False),    # planned | filled | hold | parse_fail
+    Column("targets_json", Text),                       # {code: weight%}
+    Column("orders_json",  Text),                       # [{code, side, qty}]
+    Column("rationale",    Text),                       # AI 판단 요지(서술)
+    Column("raw",          Text),                       # LLM 원문(감사 추적용)
+    Column("model",        Text),
+    Column("created_at",   Text,    server_default=text("CURRENT_TIMESTAMP")),
+    UniqueConstraint("date", "portfolio", name="uq_ai_inv_decisions_date_pf"),
+)
+
+ai_inv_trades = Table("ai_inv_trades", metadata,
+    Column("id",         Integer, primary_key=True, autoincrement=True),
+    Column("date",       Text,    nullable=False),
+    Column("portfolio",  Text,    nullable=False),
+    Column("code",       Text,    nullable=False),
+    Column("side",       Text,    nullable=False),
+    Column("qty",        Integer, nullable=False),
+    Column("price",      Float,   nullable=False),      # 슬리피지 반영 체결가
+    Column("fee",        Float),
+    Column("tax",        Float),
+    Column("pnl",        Float),                        # 매도 시 실현손익(비용 차감)
+    Column("created_at", Text,    server_default=text("CURRENT_TIMESTAMP")),
+)
+
+ai_inv_nav = Table("ai_inv_nav", metadata,
+    Column("id",             Integer, primary_key=True, autoincrement=True),
+    Column("date",           Text,    nullable=False),
+    Column("portfolio",      Text,    nullable=False),
+    Column("nav",            Float,   nullable=False),
+    Column("cash",           Float,   nullable=False),
+    Column("positions_json", Text),
+    Column("stale_prices",   Integer),                  # 종가 조회 실패로 직전가를 쓴 종목 수
+    Column("created_at",     Text,    server_default=text("CURRENT_TIMESTAMP")),
+    UniqueConstraint("date", "portfolio", name="uq_ai_inv_nav_date_pf"),
+)
+
+ai_inv_benchmarks = Table("ai_inv_benchmarks", metadata,
+    Column("date",       Text,  primary_key=True),
+    Column("kospi",      Float),                        # KOSPI 종가
+    Column("base_rate",  Float),                        # 한국은행 기준금리(연 %)
+    Column("created_at", Text,  server_default=text("CURRENT_TIMESTAMP")),
+)
+
+ai_inv_broker_check = Table("ai_inv_broker_check", metadata,
+    Column("date",        Text,  primary_key=True),
+    Column("ledger_nav",  Float),
+    Column("broker_nav",  Float),
+    Column("diff_pct",    Float),
+    Column("detail",      Text),
+    Column("created_at",  Text,  server_default=text("CURRENT_TIMESTAMP")),
+)
+
 # ── 초기화 ─────────────────────────────────────────────────────────
 
 def init_db():
