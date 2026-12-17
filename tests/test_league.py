@@ -404,3 +404,23 @@ def test_old_version_league_is_restarted(league_db):
         assert conn.execute(text("SELECT count(*) FROM ai_inv_nav WHERE date='2026-12-11'")).scalar() == 0
         assert conn.execute(text("SELECT count(*) FROM system_settings WHERE key LIKE 'league.config.archive.%'")).scalar() >= 1
         conn.execute(text("DELETE FROM system_settings WHERE key LIKE 'league.config.archive.%'"))
+
+
+def test_fetch_indicators_cuts_bars_after_day(monkeypatch):
+    """D+1 이후 봉이 와도 잘라내고, D 봉을 확인한다(자정 이후 실행 시 D 봉 누락 사고 대응)."""
+    import pandas as pd
+    import yfinance as yf
+    from services import memory_watch
+    from services.league import market as M
+    idx = pd.date_range("2026-08-01", "2026-12-21", freq="B")
+    n = len(idx)
+    cols = pd.MultiIndex.from_product([["005930.KS", "000660.KS"], ["Open", "High", "Low", "Close", "Volume", "Dividends"]])
+    df = pd.DataFrame(1.0, index=idx, columns=cols)
+    for t in ("005930.KS", "000660.KS"):
+        df[(t, "Close")] = [100.0 + k for k in range(n)]
+        df[(t, "Dividends")] = 0.0
+    monkeypatch.setattr(yf, "download", lambda *a, **k: df)
+    monkeypatch.setattr(memory_watch, "guard", lambda *a, **k: None)
+    ind, stale = M.fetch_indicators({"005930": "KOSPI", "000660": "KOSPI"}, "2026-12-17")
+    assert stale == [] and ind["005930"]["date"] == "2026-12-17"
+    assert ind["005930"]["close"] == 100.0 + list(idx.strftime("%Y-%m-%d")).index("2026-12-17")

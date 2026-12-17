@@ -54,7 +54,9 @@ def fetch_indicators(codes: dict[str, str], day: str, chunk: int = 100) -> tuple
     tmap = {c + _suffix(m): c for c, m in codes.items()}
     items = list(tmap)
     out: dict[str, dict] = {}
-    end = (_date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    # end를 D+1로 주면 자정 이후 실행에서 D 봉이 빠지는 현상이 있었다(2026-12-18 시험 실행: 642종목 모두 D-1까지만).
+    # 넉넉히 D+3까지 받고 D 이후 봉은 잘라낸다 — 미래 봉이 판단에 섞이지 않게.
+    end = (_date.fromisoformat(day) + timedelta(days=3)).isoformat()
     start = (_date.fromisoformat(day) - timedelta(days=400)).isoformat()
     for i in range(0, len(items), chunk):
         memory_watch.guard("리그 일봉 수집")
@@ -69,6 +71,7 @@ def fetch_indicators(codes: dict[str, str], day: str, chunk: int = 100) -> tuple
         for tk in part:
             try:
                 sub = df[tk].dropna(subset=["Close"])
+                sub = sub[[d.strftime("%Y-%m-%d") <= day for d in sub.index]]
                 if sub.empty:
                     continue
                 dates = [d.strftime("%Y-%m-%d") for d in sub.index]
