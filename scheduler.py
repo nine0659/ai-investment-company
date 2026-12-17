@@ -485,38 +485,21 @@ def job_daily_digest():
 
 
 def job_league_daily():
-    """평일 18:05 — 가상 투자자 리그(스타일별 모의투자 8명 + 무작위 대조군) 일일 정산·다음 날 주문 기록 + 성적표 1통.
+    """평일 18:05 — 가상 투자자 리그(스타일별 모의투자 7명 + 무작위 대조군) 일일 정산·다음 날 주문 기록. 무발송.
 
-    2026-12-17 사용자 요청으로 추가. 스크리닝(17:00~17:30)·일일 요약(17:40) 이후에 돈다.
-    엔진이 job_runs('league_daily')를 직접 기록하고, 발송은 claim 가드로 하루 1통만 나간다.
+    2026-12-17 사용자 요청으로 추가. 결과는 웹 화면(/league)에서 필요할 때 본다(사용자가 메시지 발송 방식을 원하지 않음).
+    스크리닝(17:00~17:30)·일일 요약(17:40) 이후에 돈다. 엔진이 job_runs('league_daily')를 직접 기록한다.
     """
     from services.job_ledger import record_job
-    from services.report_service import claim_report_slot, release_report_slot
     if not is_krx_trading_day():
         record_job("league_daily", "skipped", "KRX 비거래일")
         return
     try:
         from services.league.engine import run_daily
-        res = run_daily()
+        run_daily()
     except Exception as e:
         logger.error("가상 투자자 리그 실패: %s", e)
         record_job("league_daily", "fail", str(e))
-        return
-    if res.get("status") not in ("success",):
-        return
-    date_str = res["day"]
-    if not claim_report_slot(date_str, "league_daily"):
-        logger.info("리그 성적표 — 이미 발송됨, 스킵")
-        return
-    try:
-        from clients.telegram_client import send_message
-        from services.league.report import daily_report
-        if not send_message(daily_report(date_str)):
-            raise RuntimeError("텔레그램 발송 실패")
-    except Exception as e:
-        logger.error("리그 성적표 발송 실패: %s", e)
-        record_job("branch:league_send", "fail", str(e))
-        release_report_slot(date_str, "league_daily")
 
 
 def job_universe_screen():
@@ -820,11 +803,11 @@ def setup_jobs():
         job_league_daily,
         CronTrigger(day_of_week="mon-fri", hour=18, minute=5, timezone=TIMEZONE_STR),
         id="league_daily",
-        name="[18:05] 가상 투자자 리그 정산·성적표",
+        name="[18:05] 가상 투자자 리그 정산 (무발송, 웹 /league)",
         misfire_grace_time=3600,
         coalesce=True,
     )
-    console.print("  [cyan]⏰ 평일 18:05[/cyan] 가상 투자자 리그 정산·성적표 (모의 장부)")
+    console.print("  [cyan]⏰ 평일 18:05[/cyan] 가상 투자자 리그 정산 (무발송, 웹 /league)")
 
     # 일일 헬스체크: 매일 08:05 — 어제 예정 잡 누락·실패 감지 (문제 있을 때만 경보)
     scheduler.add_job(

@@ -313,3 +313,94 @@ def weekly_detail(day, cfg, bench, invs, kospi, rate) -> str:
                      f"{'N/A' if prog is None else f'{prog:.0f}%'} · {ms}")
         L.append(f"  🎓 졸업 판정: {verdict}" + (f" ({'; '.join(why)})" if why else ""))
     return "\n".join(L)
+
+
+# ── 웹 화면용 데이터 (/league) ───────────────────────────────────
+
+def _latest_day() -> str | None:
+    with _conn() as conn:
+        return conn.execute(text("SELECT max(date) FROM ai_inv_nav WHERE portfolio NOT LIKE '%~%'")).scalar()
+
+
+def snapshot(day: str | None = None) -> dict:
+    """리그 현황 전체(JSON). 숫자는 전부 코드 계산값, 금액은 모의 장부 기준·비용 차감 후."""
+    from services.league.engine import load_config
+    cfg = load_config()
+    day = day or _latest_day()
+    if not cfg or not day:
+        return {"started": False}
+    cfg, bench = _load(day)
+    kospi, rate, etf_pct = _bench_pcts(cfg, bench, day)
+    with _conn() as conn:
+        trades = conn.execute(text(
+            "SELECT date, portfolio, code, side, qty, price, pnl, reason, ref_price, hold_days FROM ai_inv_trades "
+            "WHERE portfolio NOT LIKE '%~%' AND portfolio<>'etf' AND date<=:d ORDER BY date DESC, id DESC LIMIT 400"),
+            {"d": day}).fetchall()
+        plans = conn.execute(text(
+            "SELECT date, portfolio, orders_json, rationale, status FROM ai_inv_decisions WHERE date>:d "
+            "AND portfolio NOT LIKE '%~%' AND portfolio<>'etf'"), {"d": day}).fetchall()
+        notes = conn.execute(text(
+            "SELECT portfolio, rationale FROM ai_inv_decisions WHERE portfolio IN ('ai','theme') AND rationale<>'' "
+            "ORDER BY date DESC LIMIT 10")).fetchall()
+    codes = [t[2] for t in trades] + [o["code"] for p in plans for o in json.loads(p[2] or "[]")]
+    invs = []
+    for s in STRATEGIES:
+        i = investor_summary(s.id, cfg, day, bench)
+        if i:
+            invs.append(i)
+            codes += list(i["positions"])
+    nm = _names(codes)
+    k_base = cfg.get("base_kospi")
+    kospi_line = {d: (k / k_base - 1) * 100 for d, k, _ in bench if k and k_base}
+    out_invs = []
+    for i in sorted(invs, key=lambda x: -x["stats"]["return_pct"]):
+        verdict, why = graduation(i, cfg, kospi, rate)
+        nav = i["nav"]
+        holdings = []
+        for c, p in sorted(i["positions"].items(), key=lambda kv: -kv[1]["qty"] * (kv[1].get("last") or 0)):
+            last = p.get("last") or p["avg"]
+            stop = p.get("stop")
+            if p.get("trail") and p.get("peak"):
+                stop = max(stop or 0, p["peak"] * (1 - p["trail"] / 100))
+            holdings.append({
+                "code": c, "name": nm.get(c, c), "qty": p["qty"], "avg": round(p["avg"]), "last": round(last),
+                "value": round(p["qty"] * last), "weight_pct": p["qty"] * last / nav * 100 if nav else None,
+                "pnl_amt": round(p["qty"] * (last - p["avg"])), "pnl_pct": (last / p["avg"] - 1) * 100,
+                "stop": round(stop) if stop else None, "target": round(p["target"]) if p.get("target") else None,
+                "days": p.get("days", 0), "max_hold": p.get("max_hold"), "entry_date": p.get("entry_date"),
+                "reason": p.get("reason", "")})
+        s = series(i["id"], day)
+        twin_series = [series(f"{i['id']}~r{j:02d}", day) for j in range(cfg.get("n_twins", 10))]
+        twin_med = []
+        for k, (d, _) in enumerate(s):
+            vals = sorted(ts[k][1] for ts in twin_series if len(ts) > k)
+            twin_med.append((vals[len(vals) // 2] / cfg["capital"] - 1) * 100 if vals else None)
+        out_invs.append({
+            "id": i["id"], "name": i["name"], "style": i["sc"], "nav": round(nav), "days": i["days"],
+            "return_pct": i["stats"]["return_pct"], "cum_amt": round(i["cum_amt"]), "today_amt": round(i["today_amt"]),
+            "week_amt": round(i["week_amt"]), "month_amt": round(i["month_amt"]), "month_pct": i["month_pct"],
+            "monthly_target_pct": i["monthly_target_pct"], "target_cum_pct": i["target_cum_pct"],
+            "realized": round(i["ex"]["realized"]), "unrealized": round(i["unrealized"]),
+            "cash": round(nav - sum(h["value"] for h in holdings)),
+            "mdd_pct": i["stats"]["mdd_pct"], "sharpe": i["stats"]["sharpe"],
+            "twin_beat_pct": i["twin_beat_pct"], "twin_median": i["twin_median"],
+            "milestones": [{"pct": m, "date": h[0] if h else None, "days": h[1] if h else None} for m, h in i["milestones"]],
+            "exec": {k: v for k, v in i["ex"].items()}, "graduation": verdict, "graduation_why": why,
+            "holdings": holdings,
+            "chart": {"dates": [d for d, _ in s], "ret": [(n / cfg["capital"] - 1) * 100 for _, n in s],
+                      "twin_median": twin_med, "kospi": [kospi_line.get(d) for d, _ in s]},
+            "trades": [{"date": d, "code": c, "name": nm.get(c, c), "side": sd, "qty": q, "price": round(px),
+                        "pnl": round(pnl) if pnl is not None else None, "reason": r,
+                        "ref_price": round(ref) if ref else None, "hold_days": h}
+                       for d, pf, c, sd, q, px, pnl, r, ref, h in trades if pf == i["id"]][:100],
+            "next_orders": [{"date": d, "status": st, "note": note,
+                             "orders": [{"code": o["code"], "name": nm.get(o["code"], o["code"]), "side": o["side"],
+                                         "qty": o["qty"], "reason": o.get("reason") or (o.get("meta") or {}).get("reason", "")}
+                                        for o in json.loads(oj or "[]")]}
+                            for d, pf, oj, note, st in plans if pf == i["id"]],
+            "latest_note": next((n for pf, n in notes if pf == i["id"]), None),
+        })
+    return {"started": True, "day": day, "start_date": cfg["start_date"], "capital": cfg["capital"],
+            "costs": cfg["costs"], "graduation_rule": cfg["graduation"],
+            "bench": {"kospi_pct": kospi, "rate_pct": rate, "etf_pct": etf_pct},
+            "investors": out_invs}

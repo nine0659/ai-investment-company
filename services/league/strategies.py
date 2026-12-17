@@ -118,14 +118,6 @@ def exit_growth(pos, i):
     return "장기 추세 이탈(종가 120일선 아래)" if i and _has(i, "ma120") and i["close"] < i["ma120"] else None
 
 
-def sel_dividend(ctx):
-    out = []
-    for c, i, f in _usable(ctx):
-        if (i.get("div_yield") or 0) >= 3.5 and _has(i, "ma120") and i["close"] > i["ma120"] * 0.9:
-            out.append((i["div_yield"], c, f"최근 1년 배당수익률 {i['div_yield']:.1f}%, 주가 120일선 부근 이상"))
-    return [(c, r) for _, c, r in sorted(out, reverse=True)]
-
-
 def sel_theme(ctx):
     from agents.league_agents import pick_theme
     return pick_theme(ctx)
@@ -142,8 +134,6 @@ STRATEGIES: list[Strategy] = [
              10, 9.5, None, None, None, None, 1.0, sel_value),
     Strategy("growth", "성장주 중기", "포지션(수개월)", "성장주", "추세 확인 후 보유", "monthly",
              8, 12, 15, None, None, None, 1.5, sel_growth, exit_growth),
-    Strategy("dividend", "배당", "포지션(수개월)", "배당투자", "고배당 보유", "monthly",
-             10, 9.5, 20, None, None, None, 0.8, sel_dividend),
     Strategy("theme", "테마·이슈 스윙(AI 해석)", "스윙(며칠~3주)", "테마·이슈", "공시·수급 모멘텀", "slot",
              5, 19, 7, 15, None, 15, 2.0, sel_theme, None, uses_llm=True),
     Strategy("ai", "AI 종합 재량", "자유(매일 판단)", "종합(가치·성장·기술적)", "재량", "target",

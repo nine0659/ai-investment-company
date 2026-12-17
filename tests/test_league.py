@@ -223,7 +223,7 @@ def test_full_week(league_db):
         plans = {p: json.loads(o) for p, o in conn.execute(text(
             "SELECT portfolio, orders_json FROM ai_inv_decisions WHERE date=:d"), {"d": DAYS[1]}).fetchall()}
     assert len(plans) == len(E.all_portfolios())
-    assert plans["value"] and plans["dividend"] and plans["ai"]              # 첫날: 월간형은 바로 편입, AI도 편입
+    assert plans["value"] and plans["growth"] and plans["ai"]              # 첫날: 월간형은 바로 편입, AI도 편입
     assert len([o for o in plans["pullback"] if o["side"] == "buy"]) == 2      # 하루 신규 진입 상한 2
     assert len([o for o in plans["pullback~r00"] if o["side"] == "buy"]) == 2  # 쌍둥이도 같은 수
 
@@ -243,6 +243,37 @@ def test_full_week(league_db):
     rep = daily_report(DAYS[4])
     for s in ("가상 투자자 리그", "오늘 체결", "예약 주문", "주간 실행력", "졸업 판정", "표본"):
         assert s in rep
+
+    from services.league.report import snapshot
+    from services.league.strategies import STRATEGIES
+    snap = snapshot()
+    assert snap["started"] and snap["day"] == DAYS[4]
+    assert {v["id"] for v in snap["investors"]} == {s.id for s in STRATEGIES}
+    pb = next(v for v in snap["investors"] if v["id"] == "pullback")
+    h = pb["holdings"][0]
+    assert h["name"].startswith("종목") and h["qty"] > 0 and h["stop"] and h["reason"]   # 보유 종목이 이름·손절선·근거와 함께 보인다
+    assert pb["trades"] and pb["chart"]["dates"][-1] == DAYS[4]
+    json.dumps(snap)                                                         # 웹 응답으로 직렬화 가능
+
+
+def test_dividend_strategy_removed():
+    from services.league.strategies import BY_ID
+    assert "dividend" not in BY_ID and len(BY_ID) == 7
+
+
+def test_league_web_requires_password(monkeypatch):
+    import base64
+    import importlib
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("WEB_PASSWORD", "secret")
+    import web.app as web_app
+    importlib.reload(web_app)
+    client = TestClient(web_app.app)
+    auth = {"Authorization": "Basic " + base64.b64encode(b"u:secret").decode()}
+    assert client.get("/league").status_code == 401
+    assert client.get("/api/league").status_code == 401
+    assert client.get("/league", headers=auth).status_code == 200
+    assert client.get("/api/league", headers=auth).status_code == 200
 
 
 def test_stale_data_day_does_nothing(league_db):

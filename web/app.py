@@ -144,6 +144,22 @@ async def root(request: Request, _: None = Depends(_check_auth)):
     })
 
 
+@app.get("/league", response_class=HTMLResponse)
+async def league_page(request: Request, _: None = Depends(_check_auth)):
+    """가상 투자자 리그 현황 (2026-12-17) — 필요할 때 언제든 열어보는 화면(텔레그램 발송 대신)."""
+    return templates.TemplateResponse(request, "league.html", {})
+
+
+@app.get("/api/league")
+async def league_api(_: None = Depends(_check_auth)):
+    try:
+        from services.league.report import snapshot
+        return JSONResponse(await asyncio.to_thread(snapshot))
+    except Exception as e:
+        logger.warning("[리그] 현황 조회 실패: %s", e)
+        return JSONResponse({"started": False, "error": str(e)[:200]}, status_code=500)
+
+
 # ── REST API ─────────────────────────────────────────────────────
 
 @app.get("/api/status")
