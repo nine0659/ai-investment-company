@@ -4,6 +4,14 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>가상 투자자 리그</title>
+  <link rel="manifest" href="/static/league/manifest.webmanifest">
+  <meta name="theme-color" content="#0f172a">
+  <link rel="icon" href="/static/league/icon-192.png">
+  <link rel="apple-touch-icon" href="/static/league/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="투자자 리그">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
@@ -35,6 +43,11 @@
       <a href="/" class="bg-slate-700 rounded px-2 py-1 hover:bg-slate-600">← 메인</a>
     </div>
   </header>
+
+  <div x-show="d.run" x-cloak class="rounded-lg px-3 py-2 text-xs"
+       :class="d.run?.status==='success' ? 'bg-slate-800 text-slate-400' : 'bg-amber-900/60 text-amber-200'">
+    <span x-text="runText()"></span>
+  </div>
 
   <div x-show="loading" class="text-slate-400">불러오는 중…</div>
   <div x-show="err" x-cloak class="text-red-400" x-text="err"></div>
@@ -197,6 +210,13 @@ function league() {
       } catch (e) { this.err = e.message; }
       this.loading = false;
     },
+    runText() {
+      const r = this.d.run; if (!r) return '';
+      const ok = { success: '✅ 정상 갱신', fail: '⚠️ 갱신 실패', skipped: '⏸ 건너뜀', empty: '⚪ 처리 없음' }[r.status] || r.status;
+      let t = `마지막 정산 ${r.date} ${r.time || ''} · ${ok}`;
+      if (r.status === 'fail') t += ` — ${r.detail || ''} (같은 날 19:20·21:20에 자동 재시도합니다)`;
+      return t;
+    },
     pick(id, scroll = false) {
       this.sel = id;
       this.$nextTick(() => { this.draw(); if (scroll) document.getElementById('detail')?.scrollIntoView({ behavior: 'smooth' }); });
@@ -238,6 +258,9 @@ function league() {
     },
     cls(x) { return x == null || x === 0 ? 'flat' : x > 0 ? 'up' : 'down'; },
   };
+}
+if ('serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/league-sw.js', { scope: '/league' }).catch(() => {});
 }
 </script>
 </body>

@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, Request, HTTPException, Depends
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import HTMLResponse, StreamingResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse, JSONResponse
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
 from fastapi.staticfiles import StaticFiles
 from fastapi.templating import Jinja2Templates
@@ -32,7 +32,9 @@ _KST = ZoneInfo("Asia/Seoul")
 
 # ── 웹 암호 보호 ────────────────────────────────────────────────
 _WEB_PASSWORD = os.getenv("WEB_PASSWORD", "")
-_PUBLIC_PATHS = {"/health", "/api/status"}
+_PUBLIC_PATHS = {"/health", "/api/status", "/league-sw.js"}
+# 앱 설치용 아이콘·매니페스트(데이터 없음)는 인증 없이 — 브라우저가 홈 화면 아이콘을 받을 때 인증 헤더를 안 붙인다
+_PUBLIC_PREFIXES = ("/static/league/",)
 _AUTH_HEADER = {"WWW-Authenticate": "Basic realm='AI Investment Assistant'"}
 
 app = FastAPI(title="AI 투자 어시스턴트", docs_url=None, redoc_url=None)
@@ -64,7 +66,8 @@ def _check_auth(credentials: HTTPBasicCredentials | None = Depends(_security)):
 @app.middleware("http")
 async def _require_auth_for_private_routes(request: Request, call_next):
     """헬스체크를 제외한 모든 웹/API 접근은 Basic 인증으로 보호한다."""
-    if request.method == "OPTIONS" or request.url.path in _PUBLIC_PATHS:
+    if (request.method == "OPTIONS" or request.url.path in _PUBLIC_PATHS
+            or request.url.path.startswith(_PUBLIC_PREFIXES)):
         return await call_next(request)
 
     if not _WEB_PASSWORD:
@@ -142,6 +145,15 @@ async def root(request: Request, _: None = Depends(_check_auth)):
     return templates.TemplateResponse(request, "index.html", {
         "has_password": bool(_WEB_PASSWORD),
     })
+
+
+app.mount("/static/league", StaticFiles(directory=str(Path(__file__).parent / "static" / "league")), name="league_static")
+
+
+@app.get("/league-sw.js")
+async def league_sw():
+    """서비스 워커는 범위(/league)보다 위 경로에서 내려줘야 한다."""
+    return FileResponse(Path(__file__).parent / "static" / "league" / "sw.js", media_type="application/javascript")
 
 
 @app.get("/league", response_class=HTMLResponse)

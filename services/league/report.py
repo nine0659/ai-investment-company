@@ -322,13 +322,26 @@ def _latest_day() -> str | None:
         return conn.execute(text("SELECT max(date) FROM ai_inv_nav WHERE portfolio NOT LIKE '%~%'")).scalar()
 
 
+def last_run() -> dict | None:
+    """가장 최근 league_daily 실행 기록 — 웹 상단 배너용(텔레그램 경보 대신)."""
+    try:
+        with _conn() as conn:
+            r = conn.execute(text("SELECT date, status, detail, created_at FROM job_runs WHERE job_name='league_daily' "
+                                  "ORDER BY id DESC LIMIT 1")).fetchone()
+    except Exception:
+        return None
+    if not r:
+        return None
+    return {"date": r[0], "status": r[1], "detail": (r[2] or "")[:200], "time": str(r[3] or "")[11:16]}
+
+
 def snapshot(day: str | None = None) -> dict:
     """리그 현황 전체(JSON). 숫자는 전부 코드 계산값, 금액은 모의 장부 기준·비용 차감 후."""
     from services.league.engine import load_config
     cfg = load_config()
     day = day or _latest_day()
     if not cfg or not day:
-        return {"started": False}
+        return {"started": False, "run": last_run()}
     cfg, bench = _load(day)
     kospi, rate, etf_pct = _bench_pcts(cfg, bench, day)
     with _conn() as conn:
@@ -400,7 +413,7 @@ def snapshot(day: str | None = None) -> dict:
                             for d, pf, oj, note, st in plans if pf == i["id"]],
             "latest_note": next((n for pf, n in notes if pf == i["id"]), None),
         })
-    return {"started": True, "day": day, "start_date": cfg["start_date"], "capital": cfg["capital"],
+    return {"started": True, "run": last_run(), "day": day, "start_date": cfg["start_date"], "capital": cfg["capital"],
             "costs": cfg["costs"], "graduation_rule": cfg["graduation"],
             "bench": {"kospi_pct": kospi, "rate_pct": rate, "etf_pct": etf_pct},
             "investors": out_invs}
