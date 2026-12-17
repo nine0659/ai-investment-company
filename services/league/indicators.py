@@ -62,6 +62,6 @@ def compute(bars: dict, div_ttm: float = 0.0) -> dict | None:
         "hh20_prev": hh20_prev, "high20": max(h[-20:]),
         "vol_avg20_prev": vol_avg20_prev,
         "vol_ratio": (v[-1] / vol_avg20_prev) if vol_avg20_prev else None,
-        "ret_5d": ret(5), "ret_1m": ret(21), "ret_3m": ret(63),
+        "ret_1d": ret(1), "ret_5d": ret(5), "ret_1m": ret(21), "ret_3m": ret(63),
         "hi52": max(h[-250:]), "div_yield": (div_ttm / last * 100) if div_ttm else 0.0,
     }

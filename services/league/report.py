@@ -317,6 +317,17 @@ def weekly_detail(day, cfg, bench, invs, kospi, rate) -> str:
 
 # ── 웹 화면용 데이터 (/league) ───────────────────────────────────
 
+def _committee_view(c: dict | None, nm: dict) -> dict | None:
+    """가장 최근 하우스 판단(위원회 심사 또는 AI 판단 요지)을 화면용으로."""
+    if not c:
+        return None
+    if not c.get("committee"):
+        return {"date": c.get("date"), "view": c.get("view"), "approve": [], "reject": [], "exit": [], "extra": ""}
+    return {"date": c.get("date"), "view": c.get("view"), "extra": c.get("extra", ""),
+            "approve": [nm.get(x, x) for x in c.get("approve", [])],
+            "reject": [{"name": nm.get(x, x), "reason": r} for x, r in c.get("reject", [])],
+            "exit": [{"name": nm.get(x, x), "reason": r} for x, r in c.get("exit", [])]}
+
 def _latest_day() -> str | None:
     with _conn() as conn:
         return conn.execute(text("SELECT max(date) FROM ai_inv_nav WHERE portfolio NOT LIKE '%~%'")).scalar()
@@ -353,9 +364,22 @@ def snapshot(day: str | None = None) -> dict:
             "SELECT date, portfolio, orders_json, rationale, status FROM ai_inv_decisions WHERE date>:d "
             "AND portfolio NOT LIKE '%~%' AND portfolio<>'etf'"), {"d": day}).fetchall()
         notes = conn.execute(text(
-            "SELECT portfolio, rationale FROM ai_inv_decisions WHERE portfolio IN ('ai','theme') AND rationale<>'' "
-            "ORDER BY date DESC LIMIT 10")).fetchall()
+            "SELECT portfolio, rationale, date FROM ai_inv_decisions WHERE portfolio NOT LIKE '%~%' AND portfolio<>'etf' "
+            "AND rationale<>'' ORDER BY date DESC LIMIT 60")).fetchall()
     codes = [t[2] for t in trades] + [o["code"] for p in plans for o in json.loads(p[2] or "[]")]
+    committee = {}
+    for pf, note, nd in notes:
+        if pf in committee:
+            continue
+        try:
+            obj = json.loads(note)
+        except Exception:
+            obj = None
+        if isinstance(obj, dict) and obj.get("committee"):
+            committee[pf] = dict(obj, date=nd)
+            codes += list(obj.get("approve", [])) + [c for c, _ in obj.get("reject", [])] + [c for c, _ in obj.get("exit", [])]
+        else:
+            committee[pf] = {"committee": False, "view": note, "date": nd}
     invs = []
     for s in STRATEGIES:
         i = investor_summary(s.id, cfg, day, bench)
@@ -384,6 +408,7 @@ def snapshot(day: str | None = None) -> dict:
                 "reason": p.get("reason", "")})
         s = series(i["id"], day)
         twin_series = [series(f"{i['id']}~r{j:02d}", day) for j in range(cfg.get("n_twins", 10))]
+        rule_s = dict(series(f"{i['id']}~rule", day))
         twin_med = []
         for k, (d, _) in enumerate(s):
             vals = sorted(ts[k][1] for ts in twin_series if len(ts) > k)
@@ -401,7 +426,9 @@ def snapshot(day: str | None = None) -> dict:
             "exec": {k: v for k, v in i["ex"].items()}, "graduation": verdict, "graduation_why": why,
             "holdings": holdings,
             "chart": {"dates": [d for d, _ in s], "ret": [(n / cfg["capital"] - 1) * 100 for _, n in s],
-                      "twin_median": twin_med, "kospi": [kospi_line.get(d) for d, _ in s]},
+                      "twin_median": twin_med, "kospi": [kospi_line.get(d) for d, _ in s],
+                      "rule": [(rule_s[d] / cfg["capital"] - 1) * 100 if d in rule_s else None for d, _ in s]},
+            "rule_return_pct": ((rule_s[s[-1][0]] / cfg["capital"] - 1) * 100) if s and s[-1][0] in rule_s else None,
             "trades": [{"date": d, "code": c, "name": nm.get(c, c), "side": sd, "qty": q, "price": round(px),
                         "pnl": round(pnl) if pnl is not None else None, "reason": r,
                         "ref_price": round(ref) if ref else None, "hold_days": h}
@@ -411,7 +438,7 @@ def snapshot(day: str | None = None) -> dict:
                                          "qty": o["qty"], "reason": o.get("reason") or (o.get("meta") or {}).get("reason", "")}
                                         for o in json.loads(oj or "[]")]}
                             for d, pf, oj, note, st in plans if pf == i["id"]],
-            "latest_note": next((n for pf, n in notes if pf == i["id"]), None),
+            "committee": _committee_view(committee.get(i["id"]), nm),
         })
     return {"started": True, "run": last_run(), "day": day, "start_date": cfg["start_date"], "capital": cfg["capital"],
             "costs": cfg["costs"], "graduation_rule": cfg["graduation"],

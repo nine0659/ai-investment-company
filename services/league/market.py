@@ -31,13 +31,14 @@ def load_universe(day: str) -> tuple[str | None, dict[str, dict]]:
             return None, {}
         rows = conn.execute(text(f"SELECT {', '.join(_FUND_COLS)} FROM universe_screen_daily "
                                  "WHERE date=:d AND mcap_eok >= :m"), {"d": snap, "m": MIN_MCAP_EOK}).fetchall()
-        fin = {str(r[0]) for r in conn.execute(text(
-            "SELECT DISTINCT ind_no, name FROM industry_daily")).fetchall()
-            if any(k in str(r[1] or "") for k in FIN_KEYWORDS)}
+        ind_names = {str(r[0]): str(r[1] or "") for r in conn.execute(text(
+            "SELECT DISTINCT ind_no, name FROM industry_daily")).fetchall()}
+    fin = {k for k, v in ind_names.items() if any(w in v for w in FIN_KEYWORDS)}
     out = {}
     for r in rows:
         d = dict(zip(_FUND_COLS, r))
         d["is_fin"] = (str(d.get("industry")) in fin) if d.get("industry") else None
+        d["industry_name"] = ind_names.get(str(d.get("industry")), "") if d.get("industry") else ""
         out[d["code"]] = d
     return snap, out
 

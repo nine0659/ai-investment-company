@@ -30,6 +30,7 @@ logger = logging.getLogger(__name__)
 _KST = ZoneInfo("Asia/Seoul")
 
 CONFIG_KEY = "league.config"
+LEAGUE_VERSION = 2   # v2(2026-12-18): 스타일 규칙 + 하우스 철학 투자위원회 심사. 버전이 바뀌면 리그를 새로 시작한다.
 CAPITAL = 10_000_000
 N_TWINS = 10
 ETF_CODE = "069500"
@@ -48,10 +49,19 @@ def twin_ids(sid: str) -> list[str]:
     return [f"{sid}~r{j:02d}" for j in range(N_TWINS)]
 
 
+def rule_id(sid: str) -> str:
+    """'규칙만' 그림자 투자자 — 같은 스타일 규칙 상위 후보를 위원회 심사 없이 산다(하우스 철학의 부가가치 측정용)."""
+    return f"{sid}~rule"
+
+
+def has_rule_shadow(strat) -> bool:
+    return strat.mode != "target"
+
+
 def all_portfolios() -> list[str]:
     out = []
     for s in STRATEGIES:
-        out += [s.id] + twin_ids(s.id)
+        out += [s.id] + twin_ids(s.id) + ([rule_id(s.id)] if has_rule_shadow(s) else [])
     return out + ["etf"]
 
 
@@ -76,7 +86,9 @@ def start_league(day: str, base_kospi: float | None, base_rate: float | None) ->
     cfg = load_config()
     if cfg:
         return cfg
-    cfg = {"start_date": day, "capital": CAPITAL, "n_twins": N_TWINS, "base_kospi": base_kospi, "base_rate": base_rate,
+    cfg = {"version": LEAGUE_VERSION, "start_date": day, "capital": CAPITAL,
+           "house": ["CIO 헌장(철학·3질문·운용·손익비·독립판단)", "고객 프로필", "월간 투자관", "시장 국면·플레이북",
+                     "업종 전망", "학습 교훈", "검증 신호(자사주 취득·비금융 저PER/PBR)"], "n_twins": N_TWINS, "base_kospi": base_kospi, "base_rate": base_rate,
            "costs": {"commission": L.COMMISSION_RATE, "sell_tax": L.SELL_TAX_RATE, "slippage": L.SLIPPAGE_RATE},
            "graduation": GRADUATION,
            "strategies": {s.id: {"name": s.name, "holding": s.holding, "selection": s.selection, "trading": s.trading,
@@ -90,6 +102,21 @@ def start_league(day: str, base_kospi: float | None, base_rate: float | None) ->
         conn.execute(text("INSERT INTO system_settings (key, value) VALUES (:k, :v)"),
                      {"k": CONFIG_KEY, "v": json.dumps(cfg, ensure_ascii=False)})
     return cfg
+
+
+def reset_for_new_version(cfg: dict) -> None:
+    """규칙이 바뀐 새 버전으로 리그를 다시 시작(CLAUDE.md: 전략 규칙을 바꾸면 새 리그).
+    옛 설정은 system_settings에 보관하고 리그 장부(ai_inv_*)는 비운다."""
+    from db.database import get_conn
+    key = f"league.config.archive.{cfg.get('start_date')}.v{cfg.get('version', 1)}"
+    with get_conn() as conn:
+        conn.execute(text("DELETE FROM system_settings WHERE key=:k"), {"k": key})
+        conn.execute(text("INSERT INTO system_settings (key, value) VALUES (:k, :v)"),
+                     {"k": key, "v": json.dumps(cfg, ensure_ascii=False)})
+        for t in ("ai_inv_decisions", "ai_inv_trades", "ai_inv_nav", "ai_inv_benchmarks"):
+            conn.execute(text(f"DELETE FROM {t}"))
+        conn.execute(text("DELETE FROM system_settings WHERE key=:k"), {"k": CONFIG_KEY})
+    logger.warning("[리그] v%s → v%s 새로 시작(옛 설정 보관: %s)", cfg.get("version", 1), LEAGUE_VERSION, key)
 
 
 # ── DB 보조 ────────────────────────────────────────────────────
@@ -223,6 +250,9 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
         return {"status": "fail", "detail": "유니버스 없음", "day": day}
 
     cfg = load_config()
+    if cfg and cfg.get("version") != LEAGUE_VERSION:
+        reset_for_new_version(cfg)
+        cfg = None
     pfs = all_portfolios()
     states = {pf: (L.load_state(pf, day) or L.new_state(CAPITAL)) for pf in pfs}
     todays = _decisions(day)
@@ -295,18 +325,58 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
     return {"status": status, "detail": detail, "day": day, "next_day": nxt}
 
 
+REVIEW_POOL = 12          # 스윙형: 규칙 상위 후보 중 위원회에 올리는 수
+REVIEW_POOL_MONTHLY = 25  # 월간형
+
+
+def _committee_note(view: str, approve, reject, exits, extra: str = "") -> str:
+    return json.dumps({"committee": True, "view": view, "extra": extra,
+                       "approve": [c for c, _ in approve], "reject": reject[:12], "exit": exits}, ensure_ascii=False)
+
+
+def _exit_orders(state: dict, exits: list[tuple[str, str]], already: set[str]) -> list[dict]:
+    return [{"code": c, "side": "sell", "qty": state["positions"][c]["qty"], "reason": r}
+            for c, r in exits if c in state["positions"] and c not in already]
+
+
 def _plan_strategy(strat, states: dict, ctx: dict, nxt: str) -> str:
-    """전략 1개 + 쌍둥이 10개의 다음 날 주문 기록. 반환: 메모(LLM 상태 등)."""
+    """전략 1명(하우스 철학 심사) + 규칙만 그림자 1명 + 무작위 쌍둥이 10명의 다음 날 주문 기록."""
+    from agents.league_agents import review_candidates
     st = states[strat.id]
+    sub = dict(ctx, strategy=strat, free_slots=strat.max_pos - len(st["positions"]))
     note = ""
     n_new = 0
     if strat.mode == "slot":
-        sub = dict(ctx, free_slots=strat.max_pos - len(st["positions"]))
         cands = strat.select(sub) or []
-        note = sub.get("llm_note", "")
-        orders, n_new = plan_slot(strat, st, ctx, cands)
-        _save_plan(nxt, strat.id, orders, note)
-        for j, tw in enumerate(twin_ids(strat.id)):
+        if strat.uses_llm:                      # 테마: 선정 자체가 하우스 철학을 갖춘 LLM 판단
+            note = sub.get("llm_note", "")
+            orders, n_new = plan_slot(strat, st, ctx, cands)
+            _save_plan(nxt, strat.id, orders, note)
+            from agents.league_agents import theme_candidates
+            rule_cands = theme_candidates(ctx)
+        else:
+            rule_cands = cands
+            exits = _rule_exits(strat, st, ctx["ind"], ctx["day"])
+            free = min(strat.max_pos - (len(st["positions"]) - len(exits)), strat.max_new_per_day)
+            pool = cands[:REVIEW_POOL]
+            if pool or st["positions"]:
+                rv = review_candidates(strat, sub, st, pool, max(free, 0))
+            else:
+                rv = {"approve": [], "reject": [], "exit": [], "view": "규칙 후보 없음 — 관망", "raw": ""}
+            if rv is None:
+                orders = exits
+                note = _committee_note("", [], [], [], "위원회 응답 해석 실패 — 신규 진입 없음(규칙 청산만 집행)")
+                _save_plan(nxt, strat.id, orders, note, status="parse_fail")
+            else:
+                o, n_new = plan_slot(strat, st, ctx, rv["approve"])
+                sold = {x["code"] for x in o if x["side"] == "sell"}
+                orders = o + _exit_orders(st, rv["exit"], sold)
+                note = _committee_note(rv["view"], rv["approve"], rv["reject"], rv["exit"],
+                                       f"규칙 후보 {len(cands)}개 중 {len(pool)}개 심사")
+                _save_plan(nxt, strat.id, orders, note, rv.get("raw", ""))
+        ro, _ = plan_slot(strat, states[rule_id(strat.id)], ctx, rule_cands)
+        _save_plan(nxt, rule_id(strat.id), ro, "규칙만(위원회 심사 없음)")
+        for tw in twin_ids(strat.id):
             rng = random.Random(f"{nxt}:{tw}")
             tst = states[tw]
             picks = _random_picks(rng, ctx, set(tst["positions"]), 20)
@@ -315,21 +385,35 @@ def _plan_strategy(strat, states: dict, ctx: dict, nxt: str) -> str:
     elif strat.mode == "monthly":
         if _is_rebalance_day(ctx["day"], strat.id):
             # 리밸런싱 날은 청산 규칙에 걸리는 종목을 후보에서 빼고, 목표 밖 보유는 리밸런싱이 매도한다
-            picks = _passes_exit(strat, ctx, strat.select(ctx) or [])
-            orders = plan_monthly(strat, st, ctx, picks)
-            note = f"월간 리밸런싱 — 후보 {len(picks)}개 중 상위 {strat.max_pos}"
-            _save_plan(nxt, strat.id, orders, note)
-            k = min(len(picks), strat.max_pos)
+            picks = _passes_exit(strat, ctx, strat.select(sub) or [])
+            pool = picks[:REVIEW_POOL_MONTHLY]
+            rv = review_candidates(strat, sub, st, pool, strat.max_pos) if pool else \
+                {"approve": [], "reject": [], "exit": [], "view": "규칙 후보 없음", "raw": ""}
+            if rv is None:
+                orders = _rule_exits(strat, st, ctx["ind"], ctx["day"])
+                note = _committee_note("", [], [], [], "위원회 응답 해석 실패 — 리밸런싱 보류(규칙 청산만 집행)")
+                _save_plan(nxt, strat.id, orders, note, status="parse_fail")
+                k = 0
+            else:
+                orders = plan_monthly(strat, st, ctx, rv["approve"])
+                note = _committee_note(rv["view"], rv["approve"], rv["reject"], rv["exit"],
+                                       f"월간 리밸런싱 — 규칙 후보 {len(picks)}개 중 {len(pool)}개 심사")
+                _save_plan(nxt, strat.id, orders, note, rv.get("raw", ""))
+                k = len(rv["approve"])
+            _save_plan(nxt, rule_id(strat.id), plan_monthly(strat, states[rule_id(strat.id)], ctx, picks),
+                       "규칙만(위원회 심사 없음)")
             for tw in twin_ids(strat.id):
+                if rv is None:
+                    _save_plan(nxt, tw, _rule_exits(strat, states[tw], ctx["ind"], ctx["day"]))
+                    continue
                 rng = random.Random(f"{nxt}:{tw}")
                 rp = _passes_exit(strat, ctx, _random_picks(rng, ctx, set(), 60))[:k]
                 _save_plan(nxt, tw, plan_monthly(strat, states[tw], ctx, rp))
         else:
-            _save_plan(nxt, strat.id, _rule_exits(strat, st, ctx["ind"], ctx["day"]))
-            for tw in twin_ids(strat.id):
-                _save_plan(nxt, tw, _rule_exits(strat, states[tw], ctx["ind"], ctx["day"]))
+            for pf in [strat.id, rule_id(strat.id)] + twin_ids(strat.id):
+                _save_plan(nxt, pf, _rule_exits(strat, states[pf], ctx["ind"], ctx["day"]))
     else:   # target (AI 종합 재량)
-        note = _plan_ai(strat, states, ctx, nxt)
+        note = _plan_ai(strat, states, dict(ctx, strategy=strat), nxt)
     return note
 
 
@@ -425,6 +509,11 @@ def run_check(day: str | None = None, fetcher=None, llm=None) -> str:
                      f"20일선 {sample['ma20'] or 0:,.0f}, RSI {sample['rsi14'] or 0:.0f}, 거래량배수 {sample['vol_ratio'] or 0:.2f}")
     ctx = {"day": day, "ind": ind, "fund": fund, "llm": llm, "events": _recent_events(day), "free_slots": 5}
     lines.append(f"- 최근 7일 호재 공시: {len(ctx['events'])}건")
+    from services.league.house import context as _hctx, charter_digest
+    hc = _hctx(day, ind)
+    lines.append(f"- 하우스 DNA: 헌장 {len(charter_digest())}자, 공용 판단 자료 {len(hc)}자 — "
+                 + ", ".join(t for t, k in (("고객 프로필", "고객 프로필"), ("월간 투자관", "투자관"), ("국면", "국면"),
+                                            ("업종 전망", "업종"), ("학습 교훈", "교훈")) if k in hc))
     for s in STRATEGIES:
         try:
             if s.mode == "target":
@@ -437,15 +526,28 @@ def run_check(day: str | None = None, fetcher=None, llm=None) -> str:
                                  + (f" / 폐기 {len(d['dropped'])}" if d["dropped"] else ""))
                     lines.append(f"  · 판단 요지: {d['summary'][:160]}")
             else:
-                sub = dict(ctx)
+                from agents.league_agents import review_candidates
+                sub = dict(ctx, strategy=s)
                 picks = s.select(sub) or []
                 top = ", ".join(f"{fund[c]['name']}" for c, _ in picks[:5])
                 mark = "✅" if picks else "⚪(오늘 조건 맞는 종목 없음)"
-                lines.append(f"- {s.name}: {mark} 후보 {len(picks)}개" + (f" — 상위: {top}" if top else ""))
-                if picks:
-                    lines.append(f"  · 1순위 근거: {picks[0][1][:120]}")
+                lines.append(f"- {s.name}: {mark} 규칙 후보 {len(picks)}개" + (f" — 상위: {top}" if top else ""))
                 if s.uses_llm:
                     lines.append(f"  · AI 메모: {sub.get('llm_note', '')[:120]}")
+                elif picks:
+                    n = REVIEW_POOL_MONTHLY if s.mode == "monthly" else REVIEW_POOL
+                    mx = s.max_pos if s.mode == "monthly" else s.max_new_per_day
+                    rv = review_candidates(s, sub, L.new_state(CAPITAL), picks[:n], mx)
+                    if rv is None:
+                        lines.append("  · 위원회 심사: ❌ 응답 해석 실패")
+                    else:
+                        ap = ", ".join(fund[c]["name"] for c, _ in rv["approve"]) or "없음(관망)"
+                        lines.append(f"  · 위원회 심사: ✅ 승인 {len(rv['approve'])} / 거절 {len(rv['reject'])} — 승인: {ap}")
+                        if rv["approve"]:
+                            lines.append(f"    {rv['approve'][0][1][:160]}")
+                        if rv["reject"]:
+                            c0, r0 = rv["reject"][0]
+                            lines.append(f"    거절 예: {fund.get(c0, {}).get('name', c0)} — {r0[:120]}")
         except Exception as e:
             lines.append(f"- {s.name}: ❌ 오류 {type(e).__name__}: {str(e)[:150]}")
     peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024

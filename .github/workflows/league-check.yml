@@ -7,10 +7,11 @@ name: League Check (read-only)
 on:
   workflow_dispatch:
   push:
-    branches: [feature/ai-investor-paper]
+    branches: ['feature/**']
     paths:
       - 'services/league/**'
       - 'agents/league_agents.py'
+      - 'services/paper_ledger.py'
       - '.github/workflows/league-check.yml'
 
 permissions:

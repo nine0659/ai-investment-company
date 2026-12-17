@@ -77,6 +77,10 @@
         <div class="text-[11px] mt-2 text-slate-400">이번달 <span x-text="pct(v.month_pct)"></span> / 목표 <span x-text="v.monthly_target_pct + '%'"></span></div>
         <div class="bar mt-1"><div :style="`width:${Math.max(0, Math.min(100, v.month_pct / v.monthly_target_pct * 100))}%`"
              :class="v.month_pct >= v.monthly_target_pct ? 'bg-green-500' : 'bg-amber-500'"></div></div>
+        <div class="text-[11px] mt-1 text-slate-400" x-show="v.rule_return_pct != null">
+          규칙만 따랐다면 <span x-text="pct(v.rule_return_pct, 2)"></span> →
+          하우스 판단 효과 <b :class="cls(v.return_pct - v.rule_return_pct)" x-text="pct(v.return_pct - v.rule_return_pct, 2) + 'p'"></b>
+        </div>
         <div class="text-[11px] mt-2 text-slate-400">
           보유 <span x-text="v.holdings.length"></span>종목 · 무작위 대조군 <span x-text="v.twin_beat_pct==null ? '-' : v.twin_beat_pct.toFixed(0) + '% 앞섬'"></span>
         </div>
@@ -102,7 +106,7 @@
           </div>
         </div>
         <div class="mt-3 h-56"><canvas id="retChart"></canvas></div>
-        <p class="text-[11px] text-slate-500 mt-1">누적 수익률(%) — 이 투자자 vs 같은 규칙의 무작위 대조군 중앙값 vs KOSPI</p>
+        <p class="text-[11px] text-slate-500 mt-1">누적 수익률(%) — 이 투자자(하우스 철학 판단) vs 같은 규칙만 기계적으로 따른 경우 vs 무작위 대조군 중앙값 vs KOSPI</p>
       </div>
 
       <div class="bg-slate-800 rounded-xl p-4 overflow-x-auto">
@@ -145,7 +149,16 @@
               <div x-show="p.note" class="text-xs text-slate-400" x-text="'메모: ' + p.note"></div>
             </div>
           </template>
-          <div x-show="cur.latest_note" class="mt-3 text-xs text-slate-400" x-text="'최근 AI 판단: ' + cur.latest_note"></div>
+          <template x-if="cur.committee">
+            <div class="mt-3 border-t border-slate-700 pt-2 text-xs space-y-1">
+              <div class="font-semibold text-slate-300">🏛 하우스 판단 (<span x-text="cur.committee.date"></span> 주문분)</div>
+              <div class="text-slate-400" x-show="cur.committee.extra" x-text="cur.committee.extra"></div>
+              <div x-show="cur.committee.view" x-text="'시장 판단: ' + cur.committee.view"></div>
+              <div x-show="cur.committee.approve.length">승인: <b x-text="cur.committee.approve.join(', ')"></b></div>
+              <template x-for="r in cur.committee.reject"><div class="text-slate-400">거절 · <span x-text="r.name"></span> — <span x-text="r.reason"></span></div></template>
+              <template x-for="r in cur.committee.exit"><div class="text-amber-300">근거 훼손 청산 · <span x-text="r.name"></span> — <span x-text="r.reason"></span></div></template>
+            </div>
+          </template>
         </div>
 
         <div class="bg-slate-800 rounded-xl p-4 text-sm space-y-1">
@@ -231,6 +244,7 @@ function league() {
           { label: v.name, data: v.chart.ret, borderColor: '#f87171', borderWidth: 2, pointRadius: 0, tension: .2 },
           { label: '무작위 대조군 중앙값', data: v.chart.twin_median, borderColor: '#94a3b8', borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0 },
           { label: 'KOSPI', data: v.chart.kospi, borderColor: '#60a5fa', borderWidth: 1.5, pointRadius: 0 },
+          { label: '규칙만(하우스 판단 없음)', data: v.chart.rule, borderColor: '#fbbf24', borderDash: [2, 3], borderWidth: 1.5, pointRadius: 0 },
         ]},
         options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
           plugins: { legend: { labels: { color: '#cbd5e1', boxWidth: 12 } },

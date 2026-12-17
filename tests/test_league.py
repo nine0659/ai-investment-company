@@ -161,10 +161,17 @@ DAYS = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"]   
 CODES = [f"{i:06d}" for i in range(200, 240)]
 
 
+CALLS = []
+
+
 def _fake_llm(system, user, max_tokens=0):
-    if "테마" in system:
-        cand = [ln.split(" | ")[0] for ln in user.splitlines() if ln[:6].isdigit()]
-        return json.dumps({"picks": [{"code": c, "reason": "테스트 테마"} for c in cand[:1]], "view": "테마 테스트"})
+    CALLS.append((system, user))
+    codes = [ln.split(" | ")[0] for ln in user.splitlines() if ln[:6].isdigit() and " | " in ln]
+    if "투자위원회 위원" in system:
+        return json.dumps({"approve": [{"code": c, "why_now": "w", "breaks_if": "b", "reason": "승인"} for c in codes],
+                           "reject": [], "exit": [], "view": "위원회 테스트"})
+    if "테마·이슈 스윙 트레이더" in system:
+        return json.dumps({"picks": [{"code": c, "reason": "테스트 테마"} for c in codes[:1]], "view": "테마 테스트"})
     return json.dumps({"view": "중립", "targets": [{"code": CODES[0], "weight": 20, "stop_pct": 8, "reason": "r"},
                                                   {"code": CODES[1], "weight": 15, "reason": "r"}], "summary": "s"})
 
@@ -253,6 +260,7 @@ def test_full_week(league_db):
     h = pb["holdings"][0]
     assert h["name"].startswith("종목") and h["qty"] > 0 and h["stop"] and h["reason"]   # 보유 종목이 이름·손절선·근거와 함께 보인다
     assert pb["trades"] and pb["chart"]["dates"][-1] == DAYS[4]
+    assert pb["rule_return_pct"] is not None and pb["committee"]["approve"]      # 규칙만 대비·위원회 판단이 화면에
     json.dumps(snap)                                                         # 웹 응답으로 직렬화 가능
 
 
@@ -353,3 +361,46 @@ def test_app_install_assets_are_public_but_data_is_not(monkeypatch):
     auth = {"Authorization": "Basic " + base64.b64encode(b"u:secret").decode()}
     page = c.get("/league", headers=auth).text
     assert 'rel="manifest"' in page and "apple-touch-icon" in page
+
+
+def test_every_llm_investor_carries_house_philosophy(league_db):
+    """사용자 요구(2026-12-18): 모든 투자자가 기존 투자 에이전트의 철학·판단 기준을 갖추고 판단한다."""
+    E = league_db
+    CALLS.clear()
+    E.run_daily(DAYS[0], fetcher=_fetcher({}), llm=_fake_llm)
+    assert len(CALLS) >= 6                                        # 규칙형 5명 위원회 + 테마 + AI
+    for system, user in CALLS:
+        assert "Howard Marks" in system and "하우스 투자 철학" in system   # CIO 헌장
+        assert "스타일 계약" in system                                     # 스타일 규칙과의 우선순위
+        assert "하우스 검증 신호" in user                                  # 공용 판단 자료
+
+
+def test_committee_failure_means_no_new_entries_but_rule_shadow_trades(league_db):
+    E = league_db
+    from db.database import get_conn
+
+    def llm(system, user, max_tokens=0):
+        return "판단 불가" if "투자위원회 위원" in system else _fake_llm(system, user)
+    E.run_daily(DAYS[0], fetcher=_fetcher({}), llm=llm)
+    with get_conn() as conn:
+        rows = {p: (st, json.loads(o)) for p, st, o in conn.execute(text(
+            "SELECT portfolio, status, orders_json FROM ai_inv_decisions WHERE date=:d"), {"d": DAYS[1]}).fetchall()}
+    assert rows["pullback"][0] == "parse_fail" and not [o for o in rows["pullback"][1] if o["side"] == "buy"]
+    assert [o for o in rows["pullback~rule"][1] if o["side"] == "buy"]       # 규칙만 그림자는 그대로 매수
+    assert not [o for o in rows["pullback~r00"][1] if o["side"] == "buy"]    # 쌍둥이도 같은 수(0) 진입
+
+
+def test_old_version_league_is_restarted(league_db):
+    E = league_db
+    from db.database import get_conn
+    with get_conn() as conn:
+        conn.execute(text("INSERT INTO system_settings (key, value) VALUES (:k, :v)"),
+                     {"k": E.CONFIG_KEY, "v": json.dumps({"start_date": "2026-12-11", "capital": 1})})
+        conn.execute(text("INSERT INTO ai_inv_nav (date, portfolio, nav, cash) VALUES ('2026-12-11', 'pullback', 1, 1)"))
+    E.run_daily(DAYS[0], fetcher=_fetcher({}), llm=_fake_llm)
+    cfg = E.load_config()
+    assert cfg["version"] == E.LEAGUE_VERSION and cfg["start_date"] == DAYS[0]
+    with get_conn() as conn:
+        assert conn.execute(text("SELECT count(*) FROM ai_inv_nav WHERE date='2026-12-11'")).scalar() == 0
+        assert conn.execute(text("SELECT count(*) FROM system_settings WHERE key LIKE 'league.config.archive.%'")).scalar() >= 1
+        conn.execute(text("DELETE FROM system_settings WHERE key LIKE 'league.config.archive.%'"))
