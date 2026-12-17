@@ -559,7 +559,7 @@ def main():
         return
     if args.type == "league-check":
         from services.league.engine import run_check
-        console.print(run_check())
+        console.print(run_check(os.getenv("LEAGUE_CHECK_DAY") or None))
         return
     if args.type == "league-report":
         from datetime import datetime as _dt

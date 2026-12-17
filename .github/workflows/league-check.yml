@@ -6,6 +6,10 @@ name: League Check (read-only)
 
 on:
   workflow_dispatch:
+    inputs:
+      day:
+        description: '기준일(YYYY-MM-DD, 비우면 마지막 확정 거래일)'
+        required: false
   push:
     branches: ['feature/**']
     paths:
@@ -41,5 +45,6 @@ jobs:
           KIS_ACCOUNT_PROD_CD: ${{ secrets.KIS_ACCOUNT_PROD_CD }}
           PYTHONUTF8:          "1"
           COLUMNS:             "200"
-          MEMORY_GUARD_OFF:    "1"      # 러너 프로세스 합산 오탐 방지 — 실제 메모리는 결과의 '최대 메모리'로 확인
+          MEMORY_GUARD_OFF:    "1"
+          LEAGUE_CHECK_DAY:    ${{ github.event.inputs.day || '2026-12-16' }}      # 러너 프로세스 합산 오탐 방지 — 실제 메모리는 결과의 '최대 메모리'로 확인
         run: python main.py --type league-check
