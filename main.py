@@ -392,7 +392,8 @@ def main():
         "--type",
         choices=["pre", "intra1", "intra2", "close", "midterm", "longterm",
                  "strategy", "thesis", "attribution",
-                 "dart", "price-alert", "weekly", "trend", "monthly", "us-invest"],
+                 "dart", "price-alert", "weekly", "trend", "monthly", "us-invest",
+                 "league-run", "league-report", "league-check"],
         default="pre",
         help="실행 타입 (기본: pre)",
     )
@@ -547,6 +548,25 @@ def main():
         init_db()
     except Exception as e:
         logger.warning("DB 초기화 경고: %s", e)
+
+    # ── 가상 투자자 리그 (2026-12-17) — 수동 실행은 발송하지 않는다 ─────
+    if args.type == "league-run":
+        from services.league.engine import run_daily
+        res = run_daily()
+        console.print(f"[cyan]league-run: {res['status']} — {res['detail']}[/cyan]")
+        if res["status"] == "fail":
+            sys.exit(1)
+        return
+    if args.type == "league-check":
+        from services.league.engine import run_check
+        console.print(run_check())
+        return
+    if args.type == "league-report":
+        from datetime import datetime as _dt
+        from zoneinfo import ZoneInfo as _Z
+        from services.league.report import daily_report
+        console.print(daily_report(_dt.now(_Z("Asia/Seoul")).strftime("%Y-%m-%d")))
+        return
 
     # ── 투자관 / 귀인 분석 (독립 실행) ─────────────────────
     if args.type == "thesis":

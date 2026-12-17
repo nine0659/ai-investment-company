@@ -1,0 +1,44 @@
+name: League Check (read-only)
+
+# 가상 투자자 리그 시험 실행 — 실데이터·실모델로 '판단까지만' 돌려 결과를 로그에 남긴다.
+# DB에 리그 기록을 쓰지 않는다(리그 시작일도 고정하지 않음). 실제 운용은 Render 평일 18:05 league_daily.
+# CLAUDE.md 규칙: 새 파서는 실모델로 1회 시험해 유효 건수 > 0 확인.
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [feature/ai-investor-paper]
+    paths:
+      - 'services/league/**'
+      - 'agents/league_agents.py'
+      - '.github/workflows/league-check.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: League check
+        env:
+          DATABASE_URL:        ${{ secrets.DATABASE_URL }}
+          OPENAI_API_KEY:      ${{ secrets.OPENAI_API_KEY }}
+          OPENROUTER_API_KEY:  ${{ secrets.OPENROUTER_API_KEY }}
+          TELEGRAM_BOT_TOKEN:  ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID:    ${{ secrets.TELEGRAM_CHAT_ID }}
+          KIS_APP_KEY:         ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET:      ${{ secrets.KIS_APP_SECRET }}
+          KIS_ACCOUNT_NO:      ${{ secrets.KIS_ACCOUNT_NO }}
+          KIS_ACCOUNT_PROD_CD: ${{ secrets.KIS_ACCOUNT_PROD_CD }}
+          PYTHONUTF8:          "1"
+          COLUMNS:             "200"
+          MEMORY_GUARD_OFF:    "1"      # 러너 프로세스 합산 오탐 방지 — 실제 메모리는 결과의 '최대 메모리'로 확인
+        run: python main.py --type league-check

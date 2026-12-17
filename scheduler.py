@@ -484,6 +484,24 @@ def job_daily_digest():
         release_report_slot(date_str, "daily_digest")
 
 
+def job_league_daily():
+    """평일 18:05 — 가상 투자자 리그(스타일별 모의투자 7명 + 무작위 대조군) 일일 정산·다음 날 주문 기록. 무발송.
+
+    2026-12-17 사용자 요청으로 추가. 결과는 웹 화면(/league)에서 필요할 때 본다(사용자가 메시지 발송 방식을 원하지 않음).
+    스크리닝(17:00~17:30)·일일 요약(17:40) 이후에 돈다. 엔진이 job_runs('league_daily')를 직접 기록한다.
+    """
+    from services.job_ledger import record_job
+    if not is_krx_trading_day():
+        record_job("league_daily", "skipped", "KRX 비거래일")
+        return
+    try:
+        from services.league.engine import run_daily
+        run_daily()
+    except Exception as e:
+        logger.error("가상 투자자 리그 실패: %s", e)
+        record_job("league_daily", "fail", str(e))
+
+
 def job_universe_screen():
     """평일 17:00 — 코스피·코스닥 전 종목 스크리닝 스냅샷 기록 (무발송, LLM 없음).
 
@@ -780,6 +798,16 @@ def setup_jobs():
         coalesce=True,
     )
     console.print("  [cyan]⏰ 평일 17:40[/cyan] 오늘의 발굴·공시 요약 (LLM 없음)")
+
+    scheduler.add_job(
+        job_league_daily,
+        CronTrigger(day_of_week="mon-fri", hour=18, minute=5, timezone=TIMEZONE_STR),
+        id="league_daily",
+        name="[18:05] 가상 투자자 리그 정산 (무발송, 웹 /league)",
+        misfire_grace_time=3600,
+        coalesce=True,
+    )
+    console.print("  [cyan]⏰ 평일 18:05[/cyan] 가상 투자자 리그 정산 (무발송, 웹 /league)")
 
     # 일일 헬스체크: 매일 08:05 — 어제 예정 잡 누락·실패 감지 (문제 있을 때만 경보)
     scheduler.add_job(

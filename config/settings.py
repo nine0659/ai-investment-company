@@ -77,7 +77,7 @@ if KIS_ACCOUNT_PROD_CD and KIS_ACCOUNT_PROD_CD not in ("01", "02"):
 
 
 # KIS API가 필요하지 않은 실행 타입 (미국주식·주간통계·월간학습·DART는 KIS 불필요)
-_NO_KIS_TYPES = {"us-invest", "weekly", "monthly", "dart"}
+_NO_KIS_TYPES = {"us-invest", "weekly", "monthly", "dart", "league-check", "league-run", "league-report"}
 
 
 # ── 자동 실행 설정 (DB 우선, .env 폴백, 기본값 false — 안전 우선) ──
