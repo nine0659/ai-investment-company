@@ -63,6 +63,8 @@ def guard(what: str = "", threshold_mb: float = GUARD_MB) -> None:
     그래도 높으면 MemoryError로 작업을 중단한다 → 잡이 'fail'로 기록돼 헬스체크가 알린다
     (2026-10-12 무료 플랜 OOM 재시작 전례: 서비스 전체가 조용히 재시작되면 다른 잡도 같이 사라진다).
     측정 불가(Windows 등)면 아무것도 하지 않는다."""
+    if os.getenv("MEMORY_GUARD_OFF") == "1":      # GH Actions 시험 실행용: 러너 자체 프로세스가 합산돼 1GB+로 오탐한다(한도 7GB)
+        return
     mb = container_rss_mb()
     if mb is None or mb < threshold_mb:
         return
