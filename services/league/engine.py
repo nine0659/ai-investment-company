@@ -502,7 +502,9 @@ def run_check(day: str | None = None, fetcher=None, llm=None) -> str:
     lines.append(f"- 일봉: {fresh}/{len(codes)} 종목이 {day} 봉 확인 ({time.time() - t1:.0f}초)"
                  + (" ✅" if fresh >= len(codes) * MIN_FRESH_RATIO else " ❌ 신선도 미달(이 상태면 실제 실행은 처리 안 함)"))
     if stale[:5]:
-        lines.append(f"  · 미갱신 예: {', '.join(stale[:5])}")
+        from collections import Counter
+        last_dates = Counter(i.get("date") for i in ind.values()).most_common(3)
+        lines.append(f"  · 미갱신 예: {', '.join(stale[:5])} / 받은 마지막 봉 날짜 분포: {last_dates}")
     sample = ind.get("005930") or next(iter(ind.values()), None)
     if sample:
         lines.append(f"  · 지표 표본({'005930' if '005930' in ind else '첫 종목'}): 종가 {sample['close']:,.0f}, "
