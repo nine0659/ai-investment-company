@@ -94,8 +94,18 @@ def _has_trace(conn, date_str: str, job_name: str) -> bool:
     return False
 
 
+# 텔레그램 경보에서 빼는 잡(2026-12-17 사용자 요청: 리그 관련 알림은 텔레그램으로 받지 않음).
+# 기대목록(_EXPECTED_BY_WEEKDAY)에는 그대로 두어 흔적은 계속 점검하고, 문제는 웹 /league 상단 배너로 보여준다.
+# 누락·실패는 GH Actions league-catchup.yml이 같은 날 자동 재실행한다.
+ALERT_SILENCED_JOBS = ("league_daily",)
+
+
+def _silenced(job_name: str) -> bool:
+    return any(job_name == j or job_name == f"branch:{j}" for j in ALERT_SILENCED_JOBS) or job_name.startswith("branch:league")
+
+
 def get_yesterday_problems() -> list[str]:
-    """어제 예정 잡의 누락·실패 목록. 문제 없으면 빈 리스트."""
+    """어제 예정 잡의 누락·실패 목록(텔레그램 경보용 — ALERT_SILENCED_JOBS 제외). 문제 없으면 빈 리스트."""
     yesterday = datetime.now(_KST) - timedelta(days=1)
     date_str = yesterday.strftime("%Y-%m-%d")
     expected = _EXPECTED_BY_WEEKDAY.get(yesterday.weekday(), [])
@@ -113,7 +123,7 @@ def get_yesterday_problems() -> list[str]:
     problems: list[str] = []
     try:
         with get_conn() as conn:
-            for job in expected:
+            for job in [j for j in expected if not _silenced(j)]:
                 # 일요일 주간 잡이 자정을 넘겨 늦게 돌면 흔적이 월요일 날짜로 찍힌다
                 # (2026-10-04 잡이 10/5 00:35에 실행 → 누락 오탐). 일요일은 다음날도 본다.
                 next_day = (yesterday + timedelta(days=1)).strftime("%Y-%m-%d")
@@ -126,6 +136,8 @@ def get_yesterday_problems() -> list[str]:
                 {"d": date_str},
             ).fetchall()
             for job_name, detail in rows:
+                if _silenced(job_name):
+                    continue
                 problems.append(f"⚠️ {job_name}: 실행 실패 — {(detail or '')[:120]}")
             # 예외는 없었지만 산출이 0건인 "조용한 스킵" — 실행 흔적은 있어도 일은 안 한 것
             empty_rows = conn.execute(
@@ -134,6 +146,8 @@ def get_yesterday_problems() -> list[str]:
                 {"d": date_str},
             ).fetchall()
             for job_name, detail in empty_rows:
+                if _silenced(job_name):
+                    continue
                 problems.append(f"⚠️ {job_name}: 실행은 됐으나 산출 0건 — {(detail or '')[:120]}")
     except Exception as e:
         logger.warning("[잡대장] 헬스체크 조회 실패: %s", e)
@@ -160,6 +174,8 @@ def get_yesterday_branch_problems(date_str: str) -> list[str]:
                 {"d": date_str},
             ).fetchall()
         for job_name, fail_cnt in rows:
+            if _silenced(job_name):
+                continue
             problems.append(f"⚠️ {job_name}: 어제 {fail_cnt}회 실패/무반영 — Render 로그 확인")
     except Exception as e:
         logger.warning("[잡대장] 브랜치 헬스체크 조회 실패: %s", e)

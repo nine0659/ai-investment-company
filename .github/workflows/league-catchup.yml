@@ -1,0 +1,37 @@
+name: League Catch-up
+
+# 가상 투자자 리그 자동 재시도 — Render 18:05 league_daily가 실패·누락된 날만 같은 날 다시 실행한다.
+# 정상이면 즉시 스킵. 텔레그램 발송 없음(사용자 요청), 결과는 웹 /league 상단 배너.
+# 19:20 / 21:20 KST = 10:20 / 12:20 UTC (GH cron은 수십 분 지연될 수 있음 — 장 마감 후라 무방)
+
+on:
+  schedule:
+    - cron: '20 10 * * 1-5'
+    - cron: '20 12 * * 1-5'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  catchup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: League catch-up
+        env:
+          DATABASE_URL:        ${{ secrets.DATABASE_URL }}
+          OPENAI_API_KEY:      ${{ secrets.OPENAI_API_KEY }}
+          OPENROUTER_API_KEY:  ${{ secrets.OPENROUTER_API_KEY }}
+          KIS_APP_KEY:         ${{ secrets.KIS_APP_KEY }}
+          KIS_APP_SECRET:      ${{ secrets.KIS_APP_SECRET }}
+          KIS_ACCOUNT_NO:      ${{ secrets.KIS_ACCOUNT_NO }}
+          PYTHONUTF8:          "1"
+          MEMORY_GUARD_OFF:    "1"
+        run: python scripts/league_catchup.py

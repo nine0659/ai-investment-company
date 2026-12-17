@@ -316,3 +316,40 @@ def test_last_complete_day_and_intraday_guard():
     assert last_complete_day(datetime(2026, 12, 17, 10, 0, tzinfo=kst)) == "2026-12-16"   # 장중 → 전 거래일
     assert last_complete_day(datetime(2026, 12, 17, 18, 0, tzinfo=kst)) == "2026-12-17"
     assert last_complete_day(datetime(2026, 12, 21, 9, 0, tzinfo=kst)) == "2026-12-18"    # 월요일 아침 → 금요일
+
+
+def test_league_failures_not_sent_to_telegram_health(monkeypatch):
+    """사용자 요청(2026-12-17): 리그 실패는 텔레그램 헬스체크 경보에서 빼고 웹 배너로만 보인다."""
+    from datetime import datetime, timedelta
+    from zoneinfo import ZoneInfo
+    from db.database import get_conn, init_db
+    from services import job_ledger as J
+    init_db()
+    y = (datetime.now(ZoneInfo("Asia/Seoul")) - timedelta(days=1)).strftime("%Y-%m-%d")
+    with get_conn() as conn:
+        conn.execute(text("DELETE FROM job_runs WHERE date=:d AND job_name LIKE '%league%'"), {"d": y})
+        conn.execute(text("INSERT INTO job_runs (date, job_name, status, detail) VALUES (:d, 'league_daily', 'fail', 'x')"), {"d": y})
+    try:
+        assert not any("league" in p for p in J.get_yesterday_problems())
+        assert "league_daily" in J._EXPECTED_BY_WEEKDAY[0]          # 흔적 점검 대상에는 그대로 남는다
+    finally:
+        with get_conn() as conn:
+            conn.execute(text("DELETE FROM job_runs WHERE date=:d AND job_name LIKE '%league%'"), {"d": y})
+
+
+def test_app_install_assets_are_public_but_data_is_not(monkeypatch):
+    import base64
+    import importlib
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("WEB_PASSWORD", "secret")
+    import web.app as web_app
+    importlib.reload(web_app)
+    c = TestClient(web_app.app)
+    m = c.get("/static/league/manifest.webmanifest")
+    assert m.status_code == 200 and json.loads(m.text)["start_url"] == "/league"
+    assert c.get("/static/league/icon-192.png").status_code == 200
+    assert c.get("/league-sw.js").status_code == 200
+    assert c.get("/api/league").status_code == 401
+    auth = {"Authorization": "Basic " + base64.b64encode(b"u:secret").decode()}
+    page = c.get("/league", headers=auth).text
+    assert 'rel="manifest"' in page and "apple-touch-icon" in page

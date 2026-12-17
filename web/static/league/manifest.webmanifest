@@ -1,0 +1,16 @@
+{
+  "name": "가상 투자자 리그",
+  "short_name": "투자자 리그",
+  "description": "스타일별 가상 투자자 모의투자 현황",
+  "start_url": "/league",
+  "scope": "/league",
+  "display": "standalone",
+  "background_color": "#0f172a",
+  "theme_color": "#0f172a",
+  "lang": "ko",
+  "icons": [
+    {"src": "/static/league/icon-192.png", "sizes": "192x192", "type": "image/png"},
+    {"src": "/static/league/icon-512.png", "sizes": "512x512", "type": "image/png"},
+    {"src": "/static/league/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable"}
+  ]
+}
