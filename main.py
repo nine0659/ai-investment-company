@@ -393,7 +393,7 @@ def main():
         choices=["pre", "intra1", "intra2", "close", "midterm", "longterm",
                  "strategy", "thesis", "attribution",
                  "dart", "price-alert", "weekly", "trend", "monthly", "us-invest",
-                 "ai-investor-decide", "ai-investor-settle", "ai-investor-report"],
+                 "league-run", "league-report"],
         default="pre",
         help="실행 타입 (기본: pre)",
     )
@@ -549,19 +549,19 @@ def main():
     except Exception as e:
         logger.warning("DB 초기화 경고: %s", e)
 
-    # ── AI 투자자 모의투자 실험 (2026-12-16, 텔레그램 미발송) ─────
-    if args.type in ("ai-investor-decide", "ai-investor-settle", "ai-investor-report"):
-        from services import ai_investor
-        if args.type == "ai-investor-decide":
-            res = ai_investor.run_decide()
-        elif args.type == "ai-investor-settle":
-            res = ai_investor.run_settle()
-        else:
-            console.print(ai_investor.build_report())
-            return
-        console.print(f"[cyan]{args.type}: {res['status']} — {res['detail']}[/cyan]")
+    # ── 가상 투자자 리그 (2026-12-17) — 수동 실행은 발송하지 않는다 ─────
+    if args.type == "league-run":
+        from services.league.engine import run_daily
+        res = run_daily()
+        console.print(f"[cyan]league-run: {res['status']} — {res['detail']}[/cyan]")
         if res["status"] == "fail":
             sys.exit(1)
+        return
+    if args.type == "league-report":
+        from datetime import datetime as _dt
+        from zoneinfo import ZoneInfo as _Z
+        from services.league.report import daily_report
+        console.print(daily_report(_dt.now(_Z("Asia/Seoul")).strftime("%Y-%m-%d")))
         return
 
     # ── 투자관 / 귀인 분석 (독립 실행) ─────────────────────

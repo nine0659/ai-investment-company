@@ -1,0 +1,266 @@
+"""가상 투자자 리그 (2026-12-17) — 지표·장부 체결 규칙·전략 선정·LLM 환각 차단·전 과정 회귀 테스트."""
+import json
+
+import pytest
+from sqlalchemy import text
+
+from services import paper_ledger as L
+from services.league import indicators as I
+
+
+# ── 지표 ────────────────────────────────────────────────────────
+
+def test_indicators_basic():
+    assert I.sma([1, 2, 3, 4], 2) == 3.5
+    assert I.sma([1, 2, 3, 4], 2, offset=1) == 2.5
+    assert I.rsi([float(x) for x in range(1, 40)]) == 100.0
+    short = {k: [1.0] * 30 for k in ("open", "high", "low", "close", "volume")}
+    short["date"] = ["d"] * 30
+    assert I.compute(short) is None                       # 60봉 미만은 추세 판단 불가
+
+
+def test_indicators_breakout_fields_exclude_today():
+    n = 70
+    bars = {"date": [f"d{i}" for i in range(n)], "open": [100.0] * n, "close": [100.0] * n,
+            "high": [101.0] * (n - 1) + [120.0], "low": [99.0] * n, "volume": [10.0] * (n - 1) + [30.0]}
+    ind = I.compute(bars, div_ttm=5.0)
+    assert ind["hh20_prev"] == 101.0                      # 오늘 고가는 '이전 20일 고점'에 포함되지 않는다
+    assert ind["vol_ratio"] == pytest.approx(3.0)
+    assert ind["div_yield"] == pytest.approx(5.0)
+
+
+# ── 장부: 손절·익절 집행 ─────────────────────────────────────────
+
+def _pos(**kw):
+    p = {"qty": 10, "avg": 10_000, "last": 10_000, "stop": 9_500, "target": 11_000, "trail": None,
+         "peak": 10_000, "days": 3}
+    p.update(kw)
+    return {"cash": 0.0, "positions": {"A": p}}
+
+
+def test_stop_hit_intraday_fills_at_stop():
+    st = _pos()
+    f = L.check_exits(st, {"A": {"open": 9_900, "high": 9_950, "low": 9_400, "close": 9_600}})
+    assert f[0]["reason"] == "손절" and f[0]["ref_price"] == 9_500
+    assert f[0]["price"] == pytest.approx(9_500 * (1 - L.SLIPPAGE_RATE))
+    assert f[0]["hold_days"] == 3
+
+
+def test_gap_down_fills_at_open_not_stop():
+    st = _pos()
+    f = L.check_exits(st, {"A": {"open": 9_000, "high": 9_100, "low": 8_900, "close": 9_000}})
+    assert f[0]["reason"] == "손절(갭)" and f[0]["price"] == pytest.approx(9_000 * (1 - L.SLIPPAGE_RATE))
+
+
+def test_both_stop_and_target_same_day_is_treated_as_stop():
+    st = _pos()
+    f = L.check_exits(st, {"A": {"open": 10_000, "high": 11_500, "low": 9_400, "close": 10_000}})
+    assert f[0]["reason"] == "손절"
+
+
+def test_target_hit():
+    st = _pos()
+    f = L.check_exits(st, {"A": {"open": 10_500, "high": 11_200, "low": 10_400, "close": 11_100}})
+    assert f[0]["reason"] == "익절" and f[0]["pnl"] > 0
+
+
+def test_trailing_stop_uses_prior_peak():
+    st = _pos(stop=9_300, target=None, trail=10, peak=12_000)
+    f = L.check_exits(st, {"A": {"open": 11_000, "high": 11_000, "low": 10_700, "close": 10_900}})
+    assert f[0]["reason"] == "트레일링 손절" and f[0]["ref_price"] == pytest.approx(10_800)
+
+
+def test_no_exit_updates_peak():
+    st = _pos(target=None, trail=10)
+    assert L.check_exits(st, {"A": {"open": 10_100, "high": 10_600, "low": 10_000, "close": 10_500}}) == []
+    assert st["positions"]["A"]["peak"] == 10_600
+
+
+def test_buy_sets_stop_target_from_fill_and_is_cash_capped():
+    st = L.new_state(55_000)
+    meta = {"stop_pct": 5, "target_pct": 10, "trail_pct": None, "max_hold": 15, "reason": "테스트"}
+    f = L.apply_orders(st, [{"code": "A", "side": "buy", "qty": 100, "meta": meta}], {"A": 10_000}, "2026-12-14")
+    assert f[0]["qty"] == 5 and st["cash"] >= 0
+    p = st["positions"]["A"]
+    assert p["stop"] == pytest.approx(9_500) and p["target"] == pytest.approx(11_000) and p["max_hold"] == 15
+
+
+def test_round_trip_charges_tax_and_fees():
+    st = L.new_state(1_000_000)
+    L.apply_orders(st, [{"code": "A", "side": "buy", "qty": 10, "meta": {"reason": "x"}}], {"A": 10_000}, "d")
+    f = L.apply_orders(st, [{"code": "A", "side": "sell", "qty": 10, "reason": "y"}], {"A": 10_000}, "d")
+    assert f[0]["tax"] == pytest.approx(10 * 10_000 * (1 - L.SLIPPAGE_RATE) * L.SELL_TAX_RATE)
+    assert f[0]["pnl"] < 0
+
+
+# ── 전략 선정 규칙 ─────────────────────────────────────────────
+
+def _ind(day, p=10_000.0, **kw):
+    d = {"date": day, "open": p, "high": p * 1.02, "low": p * 0.98, "close": p, "volume": 1e6, "ma5": p, "ma20": p,
+         "ma60": p * 0.9, "ma120": p * 0.85, "ma20_prev5": p * 0.98, "rsi14": 50.0, "atr14": p * 0.02,
+         "hh20_prev": p * 1.1, "high20": p * 1.1, "vol_avg20_prev": 1e6, "vol_ratio": 1.0, "ret_5d": 1.0,
+         "ret_1m": 2.0, "ret_3m": 5.0, "hi52": p * 1.2, "div_yield": 1.0}
+    d.update(kw)
+    return d
+
+
+def _fund(code, **kw):
+    f = {"code": code, "name": f"N{code}", "market": "KOSPI", "close": 10_000, "mcap_eok": 5000, "per": 20.0,
+         "pbr": 2.0, "cns_per": None, "eps": 1000, "cns_eps": 1050, "industry": "1", "score": 0, "signals": "",
+         "ret_3m": 5.0, "is_fin": False}
+    f.update(kw)
+    return f
+
+
+def test_strategy_selectors():
+    from services.league import strategies as S
+    day = "2026-12-14"
+    ind = {"PB": _ind(day), "BO": _ind(day, hh20_prev=9_500, vol_ratio=2.0, high20=10_000),
+           "MR": _ind(day, rsi14=25, ma20=11_500, ret_5d=-8, high20=10_000),
+           "STALE": _ind("2026-12-11")}
+    fund = {c: _fund(c) for c in ind}
+    ctx = {"day": day, "ind": ind, "fund": fund}
+    assert [c for c, _ in S.sel_pullback(ctx)] == ["PB"]
+    assert [c for c, _ in S.sel_breakout(ctx)] == ["BO"]
+    assert [c for c, _ in S.sel_reversion(ctx)] == ["MR"]
+    assert S.exit_reversion({}, _ind(day, ma20=9_000)) is not None
+
+
+def test_value_selector_excludes_financials_and_unknown_industry():
+    from services.league import strategies as S
+    day = "2026-12-14"
+    ind = {c: _ind(day) for c in ("V1", "V2", "FIN", "UNK")}
+    fund = {"V1": _fund("V1", per=5, pbr=0.5), "V2": _fund("V2", per=8, pbr=0.9),
+            "FIN": _fund("FIN", per=3, pbr=0.3, is_fin=True), "UNK": _fund("UNK", per=3, pbr=0.3, is_fin=None)}
+    assert [c for c, _ in S.sel_value({"day": day, "ind": ind, "fund": fund})] == ["V1", "V2"]
+
+
+# ── LLM 환각 차단 ──────────────────────────────────────────────
+
+def test_parse_ai_clamps_and_drops():
+    from agents.league_agents import AI_MAX_WEIGHT, AI_STOP_MAX, parse_ai
+    raw = '{"targets":[{"code":"A","weight":40,"stop_pct":50},{"code":"ZZ","weight":10},{"code":"B","weight":"10%","stop_pct":"-7%"}]}'
+    p = parse_ai(raw, {"A", "B"})
+    assert p["targets"] == {"A": AI_MAX_WEIGHT, "B": 10.0}
+    assert p["stops"] == {"A": AI_STOP_MAX, "B": 7.0}
+    assert parse_ai("관망", {"A"}) is None
+
+
+def test_theme_pick_rejects_codes_outside_candidates():
+    from agents.league_agents import pick_theme
+    day = "2026-12-14"
+    ind = {"S1": _ind(day, vol_ratio=3.0, ret_5d=4.0), "S2": _ind(day)}
+    ctx = {"day": day, "ind": ind, "fund": {c: _fund(c) for c in ind}, "events": [],
+           "llm": lambda s, u, max_tokens=0: '{"picks":[{"code":"S2","reason":"x"},{"code":"S1","reason":"수급"}],"view":"v"}'}
+    assert [c for c, _ in pick_theme(ctx)] == ["S1"]
+
+
+# ── 전 과정 ────────────────────────────────────────────────────
+
+DAYS = ["2026-12-14", "2026-12-15", "2026-12-16", "2026-12-17", "2026-12-18"]   # 월~금
+CODES = [f"{i:06d}" for i in range(200, 240)]
+
+
+def _fake_llm(system, user, max_tokens=0):
+    if "테마" in system:
+        cand = [ln.split(" | ")[0] for ln in user.splitlines() if ln[:6].isdigit()]
+        return json.dumps({"picks": [{"code": c, "reason": "테스트 테마"} for c in cand[:1]], "view": "테마 테스트"})
+    return json.dumps({"view": "중립", "targets": [{"code": CODES[0], "weight": 20, "stop_pct": 8, "reason": "r"},
+                                                  {"code": CODES[1], "weight": 15, "reason": "r"}], "summary": "s"})
+
+
+def _fetcher(mult_by_day):
+    def f(codes, day):
+        m = mult_by_day.get(day, 1.0)
+        out = {}
+        for k, c in enumerate(sorted(codes)):
+            p = 10_000.0 * m
+            kw = {"div_yield": 4.0}
+            if k % 7 == 0:
+                kw.update(hh20_prev=p * 0.95, vol_ratio=2.5, high20=p, ret_5d=3.0)      # 돌파·테마 후보
+            out[c] = _ind(day, p, **kw)
+        return out, []
+    return f
+
+
+@pytest.fixture
+def league_db(monkeypatch):
+    from db.database import get_conn, init_db
+    from services.league import engine as E, market as M
+    init_db()
+    tables = ["ai_inv_decisions", "ai_inv_trades", "ai_inv_nav", "ai_inv_benchmarks"]
+
+    def clean():
+        with get_conn() as conn:
+            for t in tables:
+                conn.execute(text(f"DELETE FROM {t}"))
+            conn.execute(text("DELETE FROM system_settings WHERE key=:k"), {"k": E.CONFIG_KEY})
+            conn.execute(text("DELETE FROM universe_screen_daily WHERE date='2026-12-14'"))
+            conn.execute(text("DELETE FROM industry_daily WHERE date='2026-12-14'"))
+    clean()
+    with get_conn() as conn:
+        conn.execute(text("INSERT INTO industry_daily (date, ind_no, name) VALUES ('2026-12-14', '1', '반도체')"))
+        for i, c in enumerate(CODES):
+            conn.execute(text("INSERT INTO universe_screen_daily (date, code, name, market, close, mcap_eok, per, pbr, "
+                              "eps, cns_eps, industry, score) VALUES ('2026-12-14', :c, :n, 'KOSPI', 10000, :m, :per, 0.8, "
+                              "1000, 1300, '1', :s)"),
+                         {"c": c, "n": f"종목{i}", "m": 5000 + i * 100, "per": 5 + i % 10, "s": i % 4})
+    monkeypatch.setattr(M, "fetch_kospi_close", lambda day: 2500.0 if day == DAYS[0] else 2525.0)
+    monkeypatch.setattr(M, "fetch_base_rate", lambda: 2.5)
+    yield E
+    clean()
+
+
+def test_full_week(league_db):
+    E = league_db
+    from db.database import get_conn
+    from services.league.report import daily_report
+    mult = {DAYS[0]: 1.0, DAYS[1]: 1.0, DAYS[2]: 1.06, DAYS[3]: 1.12, DAYS[4]: 1.05}
+    fetch = _fetcher(mult)
+    r = E.run_daily(DAYS[0], fetcher=fetch, llm=_fake_llm)
+    assert r["status"] == "success" and r["next_day"] == DAYS[1]
+    with get_conn() as conn:
+        plans = {p: json.loads(o) for p, o in conn.execute(text(
+            "SELECT portfolio, orders_json FROM ai_inv_decisions WHERE date=:d"), {"d": DAYS[1]}).fetchall()}
+    assert len(plans) == len(E.all_portfolios())
+    assert plans["value"] and plans["dividend"] and plans["ai"]              # 첫날: 월간형은 바로 편입, AI도 편입
+    assert len([o for o in plans["pullback"] if o["side"] == "buy"]) == 2      # 하루 신규 진입 상한 2
+    assert len([o for o in plans["pullback~r00"] if o["side"] == "buy"]) == 2  # 쌍둥이도 같은 수
+
+    for d in DAYS[1:]:
+        assert E.run_daily(d, fetcher=fetch, llm=_fake_llm)["status"] == "success"
+    with get_conn() as conn:
+        n_nav = conn.execute(text("SELECT count(*) FROM ai_inv_nav WHERE date=:d"), {"d": DAYS[4]}).scalar()
+        reasons = {r[0] for r in conn.execute(text("SELECT reason FROM ai_inv_trades WHERE portfolio='pullback' AND side='sell'"))}
+        n_tr = conn.execute(text("SELECT count(*) FROM ai_inv_trades WHERE date=:d"), {"d": DAYS[4]}).scalar()
+    assert n_nav == len(E.all_portfolios())
+    assert "익절" in reasons or "익절(갭)" in reasons                         # +12% 날 +10% 익절 집행
+
+    E.run_daily(DAYS[4], fetcher=fetch, llm=_fake_llm)                       # 재실행해도 체결 중복 없음
+    with get_conn() as conn:
+        assert conn.execute(text("SELECT count(*) FROM ai_inv_trades WHERE date=:d"), {"d": DAYS[4]}).scalar() == n_tr
+
+    rep = daily_report(DAYS[4])
+    for s in ("가상 투자자 리그", "오늘 체결", "예약 주문", "주간 실행력", "졸업 판정", "표본"):
+        assert s in rep
+
+
+def test_stale_data_day_does_nothing(league_db):
+    E = league_db
+    r = E.run_daily(DAYS[0], fetcher=lambda codes, day: ({}, list(codes)), llm=_fake_llm)
+    assert r["status"] == "fail"
+    assert E.load_config() is None                        # 설정도 고정하지 않는다(시작일 오염 방지)
+
+
+def test_ai_parse_failure_means_no_trades(league_db):
+    E = league_db
+    from db.database import get_conn
+    E.run_daily(DAYS[0], fetcher=_fetcher({}), llm=lambda s, u, max_tokens=0: "모르겠습니다")
+    with get_conn() as conn:
+        st, o = conn.execute(text("SELECT status, orders_json FROM ai_inv_decisions WHERE date=:d AND portfolio='ai'"),
+                             {"d": DAYS[1]}).fetchone()
+    assert st == "parse_fail" and json.loads(o) == []
+
+
+def test_holiday_skipped(league_db):
+    assert league_db.run_daily("2026-12-25")["status"] == "skipped"

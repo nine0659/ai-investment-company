@@ -1,0 +1,119 @@
+"""리그용 시장 데이터: 유동성 유니버스(전종목 스크리닝 스냅샷) + 일봉 일괄 수집 → 지표.
+
+- 유니버스: 판단일(D) 이하 마지막 universe_screen_daily 스냅샷 중 시총 3,000억+ (거래 가능한 유동성 하한).
+- 일봉: yfinance 일괄 다운로드(종목별 호출 금지 규칙), 100종목 묶음, 묶음마다 메모리 해제·가드.
+- 신선도: 마지막 봉 날짜가 D가 아니면 그 종목은 stale — 그날 체결·신규 진입에 쓰지 않는다.
+"""
+from __future__ import annotations
+
+import gc
+import logging
+from datetime import date as _date, timedelta
+
+from sqlalchemy import text
+
+from services.league import indicators as I
+
+logger = logging.getLogger(__name__)
+
+MIN_MCAP_EOK = 3000
+_FUND_COLS = ("code", "name", "market", "close", "mcap_eok", "per", "pbr", "cns_per", "eps", "cns_eps",
+              "industry", "score", "signals", "ret_3m")
+
+
+def load_universe(day: str) -> tuple[str | None, dict[str, dict]]:
+    """(스냅샷 날짜, {code: 펀더멘털 dict}). 금융업 여부(is_fin)를 업종 이름으로 표시."""
+    from db.database import get_conn
+    from services.universe_screener import FIN_KEYWORDS
+    with get_conn() as conn:
+        snap = conn.execute(text("SELECT max(date) FROM universe_screen_daily WHERE date <= :d"), {"d": day}).scalar()
+        if not snap:
+            return None, {}
+        rows = conn.execute(text(f"SELECT {', '.join(_FUND_COLS)} FROM universe_screen_daily "
+                                 "WHERE date=:d AND mcap_eok >= :m"), {"d": snap, "m": MIN_MCAP_EOK}).fetchall()
+        fin = {str(r[0]) for r in conn.execute(text(
+            "SELECT DISTINCT ind_no, name FROM industry_daily")).fetchall()
+            if any(k in str(r[1] or "") for k in FIN_KEYWORDS)}
+    out = {}
+    for r in rows:
+        d = dict(zip(_FUND_COLS, r))
+        d["is_fin"] = (str(d.get("industry")) in fin) if d.get("industry") else None
+        out[d["code"]] = d
+    return snap, out
+
+
+def _suffix(market: str | None) -> str:
+    return ".KQ" if str(market or "").upper().startswith("KOSDAQ") else ".KS"
+
+
+def fetch_indicators(codes: dict[str, str], day: str, chunk: int = 100) -> tuple[dict[str, dict], list[str]]:
+    """codes: {code: market}. 반환 ({code: 지표}, stale 코드 목록). D 봉이 없는 종목은 stale."""
+    import yfinance as yf
+    from services import memory_watch
+    tmap = {c + _suffix(m): c for c, m in codes.items()}
+    items = list(tmap)
+    out: dict[str, dict] = {}
+    end = (_date.fromisoformat(day) + timedelta(days=1)).isoformat()
+    start = (_date.fromisoformat(day) - timedelta(days=400)).isoformat()
+    for i in range(0, len(items), chunk):
+        memory_watch.guard("리그 일봉 수집")
+        part = items[i:i + chunk]
+        dl = part + ["005930.KS"] if len(part) < 2 else part
+        try:
+            df = yf.download(dl, start=start, end=end, interval="1d", group_by="ticker", progress=False,
+                             threads=False, auto_adjust=False, actions=True)
+        except Exception as e:
+            logger.warning("[리그] 일봉 다운로드 실패: %s", e)
+            continue
+        for tk in part:
+            try:
+                sub = df[tk].dropna(subset=["Close"])
+                if sub.empty:
+                    continue
+                dates = [d.strftime("%Y-%m-%d") for d in sub.index]
+                bars = {"date": dates, "open": [float(x) for x in sub["Open"]], "high": [float(x) for x in sub["High"]],
+                        "low": [float(x) for x in sub["Low"]], "close": [float(x) for x in sub["Close"]],
+                        "volume": [float(x) for x in sub["Volume"]]}
+                div = 0.0
+                if "Dividends" in sub:
+                    cutoff = (_date.fromisoformat(day) - timedelta(days=365)).isoformat()
+                    div = float(sum(v for d, v in zip(dates, sub["Dividends"]) if d > cutoff and v == v))
+                ind = I.compute(bars, div)
+                if ind:
+                    out[tmap[tk]] = ind
+            except Exception:
+                continue
+        del df
+        gc.collect()
+    stale = [c for c in codes if c not in out or out[c]["date"] != day]
+    return out, stale
+
+
+def fetch_kospi_close(day: str) -> float | None:
+    try:
+        from clients.market_data_client import fetch_naver_index_bars
+        bars = [b for b in fetch_naver_index_bars("KOSPI", n=5) if str(b["date"])[:10] <= day]
+        if bars:
+            return float(bars[-1]["close"])
+    except Exception:
+        pass
+    try:
+        import yfinance as yf
+        h = yf.Ticker("^KS11").history(period="10d")
+        h = h[h.index.strftime("%Y-%m-%d") <= day]
+        if len(h):
+            return float(h["Close"].iloc[-1])
+    except Exception as e:
+        logger.warning("[리그] KOSPI 종가 실패: %s", e)
+    return None
+
+
+def fetch_base_rate() -> float | None:
+    try:
+        from clients.official_stats_client import fetch_bis_policy_rates, fetch_ecos
+        pts = fetch_ecos().get("base_rate") or fetch_bis_policy_rates(areas=("KR",)).get("KR")
+        if pts:
+            return float(pts[-1][1])
+    except Exception as e:
+        logger.warning("[리그] 기준금리 실패: %s", e)
+    return None

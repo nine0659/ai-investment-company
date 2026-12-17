@@ -72,6 +72,7 @@ tests/                ← 전부 과거 실제 사고의 회귀 테스트. 지�
 | 평일 17:15 | us_universe_screen | 미국 전 종목(시총 $30억+ 약 1,600개) 스냅샷 `us_screen_daily` — SEC EDGAR 재무 + 일괄 시세 + 나스닥 애널리스트 + 내부자 매수, **약 14분 소요** (무발송) |
 | 평일 09~18시 30분마다 | holdings_disclosure | **보유 종목 새 공시 즉시 알림**(접수번호별 claim, 해당 없으면 무발송, 실패만 job_runs 기록 — market_monitor와 같은 의도적 예외) |
 | 평일 17:40 | daily_digest | **오늘의 발굴·공시 요약 1통** (2026-10-22 사용자 승인, 코드만으로 생성·LLM 없음, 내용 없으면 무발송, 오늘분 스냅샷이 한국·미국 모두 없으면 fail, 스냅샷이 늦으면 최대 10분 대기, 업종 온도계 포함, 금요일엔 스크리너 성적표 `services/screen_scorecard.py` 추가) |
+| 평일 18:05 | league_daily | **가상 투자자 리그** 정산·다음 날 주문 사전 기록 + 성적표 1통 (2026-12-17 사용자 요청, 코드 생성·LLM은 테마/AI 투자자 판단 2회) |
 | 평일 16:45 (GH) | nav-tracker.yml 백업 | Render가 16:10/16:20을 놓친 날만 대신 실행 (job_runs 흔적 확인 후) |
 
 **일시 중단** (추천·거래 데이터 축적 전 공허한 리포트 방지):
@@ -169,15 +170,15 @@ pass/fail 임계값을 걸면 오판만 낸다. 대신 과거 추천이 실제�
 
 **기능 이력(무엇이 어디 있나)**: 판단력 보강 8종·학습 고리·자문 역량 18종·리서치 인텔리전스·공식 통계·종목 판단서(`--thesis`)·전방위 스크리닝·업종 온도계·업종 전망 엔진·후보 행동안의 설계 경위와 실측 수치는 모두 [docs/CLAUDE_HISTORY.md](docs/CLAUDE_HISTORY.md)에 있다.
 
-## AI 투자자 모의투자 실험 (2026-12-16 추가 — 스케줄 미등록, 수동 실행만)
-- 목적: AI가 직접 투자자가 되어 6개월 모의투자 → 실력 vs 운 검증. 코드: `services/ai_investor.py`(오케스트레이터·지표),
-  `services/paper_ledger.py`(자체 장부: 시가 체결·수수료 0.015%·거래세 0.20%·슬리피지 0.05%), `agents/ai_investor_agent.py`(목표 비중만 결정),
-  `clients/kis_paper_client.py`(모의투자 서버 고정, 별도 키 `KIS_PAPER_*`, 주문 스위치 `AI_INVESTOR_PAPER_ORDERS`).
-- **실계좌와 격리**: `ENABLE_KIS_TRADING`을 켜지 말 것(기존 실계좌 자동매매 경로가 살아남). 모의 주문은 PaperKISClient만 쓴다.
-- 비교군: 무작위 대조군 20개(같은 풀·같은 종목 수·같은 교체 수, 날짜별 고정 시드), 069500 단순보유, KOSPI, 기준금리 누적.
-- 실험 설정은 첫 판단 때 `system_settings`(`ai_investor.config`)에 고정 — 사후 변경 금지. 판단은 장 전에 `ai_inv_decisions`에 사전 기록.
-- 수동: `python main.py --type ai-investor-decide|ai-investor-settle|ai-investor-report`.
-- 스케줄 등록(평일 08:30 decide·16:30 settle) 시 절대원칙 5번대로 `_EXPECTED_BY_WEEKDAY`·`tests/test_job_ledger.py` 갱신, 텔레그램 발송 추가 시 `claim_report_slot` 필수 — 둘 다 사용자 승인 후.
+## 가상 투자자 리그 (2026-12-17 — 스타일별 모의투자 실력 검증, 평일 18:05 `league_daily`)
+- 목적: 투자 스타일별 가상 투자자 8명(각 1,000만원 모의장부)을 같은 조건으로 운용 → 비용 차감 후 성과·손절/익절 실행 결과·무작위 대조군 대비 순위로 **스타일별 실력**을 비교. 사용자가 자기에게 맞는 스타일을 골라 소액 실전 여부를 판단하는 자료. 실계좌·실주문과 무관.
+- 코드: `services/league/`(indicators·market·strategies·engine·report), `services/paper_ledger.py`(시가 체결, 손절·익절·트레일링을 일봉 OHLC로 판정 — 같은 날 둘 다 닿으면 손절, 트레일링은 전날까지 최고가 기준), `agents/league_agents.py`(LLM 2명: 테마·AI 종합 — 코드가 만든 후보 안에서 고르기만).
+- 투자자: 눌림목 스윙·모멘텀/돌파·역추세·퀀트 가치·성장주 중기·배당·테마(AI)·AI 종합. 스캘핑 제외(모의 체결 신뢰 불가·비용 구조), 데이트레이딩은 2단계(장중 실행 필요, 별도 서버).
+- 무작위 쌍둥이: 전략마다 10개(`<id>~r00`..), 같은 날 같은 수 진입·같은 손절/익절/보유기간·같은 청산 규칙 → 종목 선정 실력만 분리. 시드는 날짜·쌍둥이별 고정.
+- 다음 날 주문은 장 마감 후 `ai_inv_decisions`(date=체결 예정일)에 사전 기록. D 일봉이 절반 이상 없으면 아무것도 처리하지 않고 fail(재실행: `python main.py --type league-run`, 체결 중복 없음).
+- 설정(월 목표·졸업 기준·비용)은 첫 실행 때 `system_settings`(`league.config`)에 고정 — **사후 변경 금지**(운 좋은 결과를 실력으로 착각하게 됨). 전략 규칙을 바꾸려면 새 리그로 다시 시작.
+- 성적표: 매일 1통(claim `league_daily`, 코드 생성·LLM 없음), 금요일엔 실행력·졸업 판정 추가. 발송 실패는 `branch:league_send` fail.
+- `clients/kis_paper_client.py`(모의투자 서버 고정, `KIS_PAPER_*`)는 남겨두었으나 리그에는 미연결 — 모의계좌 1개로 8명을 구분할 수 없음. `ENABLE_KIS_TRADING`은 켜지 말 것.
 
 ## 장애 대응 런북
 

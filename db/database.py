@@ -712,9 +712,9 @@ report_analysis = Table("report_analysis", metadata,
     UniqueConstraint("source", "link", name="uq_report_analysis_source_link"),
 )
 
-# ── AI 투자자 모의투자 실험 (2026-12-16) ─────────────────────────────
-# portfolio: "ai"(AI 투자자) | "rand_00"~"rand_19"(무작위 대조군) | "etf"(KOSPI200 ETF 단순보유)
-# 판단(decisions)은 장 시작 전에 기록돼 created_at이 사후 수정 불가한 '사전 기록'이 된다.
+# ── 가상 투자자 리그 (2026-12-16 시작, 12-17 스타일별 리그로 확장) ──────────
+# portfolio: 전략 id(예 "pullback") | 무작위 쌍둥이 "<id>~r03" | "etf"(KOSPI200 ETF 단순보유)
+# 다음 거래일 주문(decisions)은 장 마감 후·다음 날 개장 전에 기록돼 '사전 기록'이 된다(date=체결 예정일).
 ai_inv_decisions = Table("ai_inv_decisions", metadata,
     Column("id",           Integer, primary_key=True, autoincrement=True),
     Column("date",         Text,    nullable=False),
@@ -740,6 +740,9 @@ ai_inv_trades = Table("ai_inv_trades", metadata,
     Column("fee",        Float),
     Column("tax",        Float),
     Column("pnl",        Float),                        # 매도 시 실현손익(비용 차감)
+    Column("reason",     Text),                         # 신규 진입 근거 | 손절 | 손절(갭) | 트레일링 손절 | 익절 | 보유기간 만료 | 리밸런싱 ...
+    Column("ref_price",  Float),                        # 기준가(손절선·익절선·시가) — 갭 손실 측정용
+    Column("hold_days",  Integer),                      # 매도 시 보유 거래일 수
     Column("created_at", Text,    server_default=text("CURRENT_TIMESTAMP")),
 )
 
@@ -798,6 +801,7 @@ _SCREEN_EXTRA_COLS = {
     "universe_screen_daily": (("cns_eps", "REAL"), ("recomm", "REAL"), ("bps", "REAL"), ("foreign_rate", "REAL"),
                               ("ret_1m", "REAL"), ("ret_3m", "REAL"), ("industry", "TEXT")),
     "us_screen_daily": (("eps", "REAL"), ("fwd_eps", "REAL"), ("buy_ratio", "REAL"), ("analysts", "REAL"), ("ret_3m", "REAL")),
+    "ai_inv_trades": (("reason", "TEXT"), ("ref_price", "REAL"), ("hold_days", "INTEGER")),   # 2026-12-17 리그 확장(개발 DB 보강)
 }
 
 
