@@ -295,3 +295,24 @@ def test_ai_parse_failure_means_no_trades(league_db):
 
 def test_holiday_skipped(league_db):
     assert league_db.run_daily("2026-12-25")["status"] == "skipped"
+
+
+def test_check_is_read_only_and_reports(league_db):
+    E = league_db
+    from db.database import get_conn
+    out = E.run_check(DAYS[0], fetcher=_fetcher({}), llm=_fake_llm)
+    assert "눌림목 스윙: ✅" in out and "AI 종합 재량: ✅ 유효 2종목" in out and "40/41" not in out
+    with get_conn() as conn:
+        assert conn.execute(text("SELECT count(*) FROM ai_inv_decisions")).scalar() == 0
+        assert conn.execute(text("SELECT count(*) FROM ai_inv_nav")).scalar() == 0
+    assert E.load_config() is None
+
+
+def test_last_complete_day_and_intraday_guard():
+    from datetime import datetime
+    from zoneinfo import ZoneInfo
+    from services.league.engine import last_complete_day
+    kst = ZoneInfo("Asia/Seoul")
+    assert last_complete_day(datetime(2026, 12, 17, 10, 0, tzinfo=kst)) == "2026-12-16"   # 장중 → 전 거래일
+    assert last_complete_day(datetime(2026, 12, 17, 18, 0, tzinfo=kst)) == "2026-12-17"
+    assert last_complete_day(datetime(2026, 12, 21, 9, 0, tzinfo=kst)) == "2026-12-18"    # 월요일 아침 → 금요일

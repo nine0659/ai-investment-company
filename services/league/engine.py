@@ -207,7 +207,12 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
     """반환 {"status", "detail", "day", "next_day"}. 발송은 하지 않는다."""
     from services.job_ledger import record_job
     from utils.market_calendar import is_krx_trading_day
-    day = day or datetime.now(_KST).strftime("%Y-%m-%d")
+    if day is None:
+        now = datetime.now(_KST)
+        day = now.strftime("%Y-%m-%d")
+        if is_krx_trading_day(now.date()) and (now.hour, now.minute) < (16, 30):
+            # 장중 일봉은 미확정 — 이걸 종가로 쓰면 체결·판단이 오염된다
+            return {"status": "skipped", "detail": "장 마감(16:30) 전에는 실행하지 않음", "day": day}
     if not is_krx_trading_day(_date.fromisoformat(day)):
         return {"status": "skipped", "detail": "휴장일", "day": day}
     fetcher = fetcher or M.fetch_indicators
@@ -373,3 +378,76 @@ def _plan_ai(strat, states: dict, ctx: dict, nxt: str) -> str:
         o = L.plan_target_orders(tst, tg, closes, {c: strat.meta("무작위(대조군)", AI_STOP_DEFAULT) for c in names})
         _save_plan(nxt, tw, o)
     return d["summary"]
+
+
+# ── 시험 실행(읽기 전용) ─────────────────────────────────────────
+
+def last_complete_day(now: datetime | None = None) -> str:
+    """장 마감 데이터가 확정된 가장 최근 거래일. 오늘이 거래일이어도 16:30 전이면 전 거래일."""
+    from utils.market_calendar import is_krx_trading_day
+    now = now or datetime.now(_KST)
+    d = now.date()
+    if not (is_krx_trading_day(d) and (now.hour, now.minute) >= (16, 30)):
+        d -= timedelta(days=1)
+        while not is_krx_trading_day(d):
+            d -= timedelta(days=1)
+    return d.isoformat()
+
+
+def run_check(day: str | None = None, fetcher=None, llm=None) -> str:
+    """실데이터·실모델로 리그 하루치를 '판단까지만' 돌려 본다. DB에 아무것도 쓰지 않는다(리그 시작일도 고정 안 함).
+
+    확인 항목: 유니버스 스냅샷, 일봉 신선도, 전략별 후보 수, LLM 투자자 2명의 응답 해석(유효 건수 > 0), 소요 시간·메모리.
+    """
+    import resource
+    import time
+    from agents.league_agents import decide_ai
+    t0 = time.time()
+    day = day or last_complete_day()
+    lines = [f"[리그 시험 실행] 기준일 {day} (읽기 전용 — DB 기록 없음)"]
+    snap, fund = M.load_universe(day)
+    lines.append(f"- 유니버스: 스냅샷 {snap}, 시총 {M.MIN_MCAP_EOK}억+ {len(fund)}종목, 금융업 판별 "
+                 f"{sum(1 for f in fund.values() if f.get('is_fin') is not None)}/{len(fund)}")
+    if not fund:
+        return "\n".join(lines + ["❌ 유니버스 없음 — universe_screen_daily 확인 필요"])
+    codes = {c: f["market"] for c, f in fund.items()}
+    codes[ETF_CODE] = "KOSPI"
+    t1 = time.time()
+    ind, stale = (fetcher or M.fetch_indicators)(codes, day)
+    fresh = len(codes) - len(stale)
+    lines.append(f"- 일봉: {fresh}/{len(codes)} 종목이 {day} 봉 확인 ({time.time() - t1:.0f}초)"
+                 + (" ✅" if fresh >= len(codes) * MIN_FRESH_RATIO else " ❌ 신선도 미달(이 상태면 실제 실행은 처리 안 함)"))
+    if stale[:5]:
+        lines.append(f"  · 미갱신 예: {', '.join(stale[:5])}")
+    sample = ind.get("005930") or next(iter(ind.values()), None)
+    if sample:
+        lines.append(f"  · 지표 표본({'005930' if '005930' in ind else '첫 종목'}): 종가 {sample['close']:,.0f}, "
+                     f"20일선 {sample['ma20'] or 0:,.0f}, RSI {sample['rsi14'] or 0:.0f}, 거래량배수 {sample['vol_ratio'] or 0:.2f}")
+    ctx = {"day": day, "ind": ind, "fund": fund, "llm": llm, "events": _recent_events(day), "free_slots": 5}
+    lines.append(f"- 최근 7일 호재 공시: {len(ctx['events'])}건")
+    for s in STRATEGIES:
+        try:
+            if s.mode == "target":
+                d = decide_ai(ctx, L.new_state(CAPITAL), CAPITAL, "운용 첫날")
+                if d is None:
+                    lines.append(f"- {s.name}: ❌ AI 응답 해석 실패")
+                else:
+                    tg = ", ".join(f"{fund[c]['name']} {w:.0f}%(손절 -{d['stops'][c]:.0f}%)" for c, w in d["targets"].items())
+                    lines.append(f"- {s.name}: ✅ 유효 {len(d['targets'])}종목 — {tg or '현금 유지'}"
+                                 + (f" / 폐기 {len(d['dropped'])}" if d["dropped"] else ""))
+                    lines.append(f"  · 판단 요지: {d['summary'][:160]}")
+            else:
+                sub = dict(ctx)
+                picks = s.select(sub) or []
+                top = ", ".join(f"{fund[c]['name']}" for c, _ in picks[:5])
+                mark = "✅" if picks else "⚪(오늘 조건 맞는 종목 없음)"
+                lines.append(f"- {s.name}: {mark} 후보 {len(picks)}개" + (f" — 상위: {top}" if top else ""))
+                if picks:
+                    lines.append(f"  · 1순위 근거: {picks[0][1][:120]}")
+                if s.uses_llm:
+                    lines.append(f"  · AI 메모: {sub.get('llm_note', '')[:120]}")
+        except Exception as e:
+            lines.append(f"- {s.name}: ❌ 오류 {type(e).__name__}: {str(e)[:150]}")
+    peak = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024
+    lines.append(f"- 소요 {time.time() - t0:.0f}초 · 최대 메모리 약 {peak:.0f}MB")
+    return "\n".join(lines)

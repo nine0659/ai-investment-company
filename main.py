@@ -393,7 +393,7 @@ def main():
         choices=["pre", "intra1", "intra2", "close", "midterm", "longterm",
                  "strategy", "thesis", "attribution",
                  "dart", "price-alert", "weekly", "trend", "monthly", "us-invest",
-                 "league-run", "league-report"],
+                 "league-run", "league-report", "league-check"],
         default="pre",
         help="실행 타입 (기본: pre)",
     )
@@ -556,6 +556,10 @@ def main():
         console.print(f"[cyan]league-run: {res['status']} — {res['detail']}[/cyan]")
         if res["status"] == "fail":
             sys.exit(1)
+        return
+    if args.type == "league-check":
+        from services.league.engine import run_check
+        console.print(run_check())
         return
     if args.type == "league-report":
         from datetime import datetime as _dt
