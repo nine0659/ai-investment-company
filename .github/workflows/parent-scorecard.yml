@@ -1,0 +1,30 @@
+name: Parent Scorecard (read-only)
+
+# 모회사(투자자문 에이전트) 지난 추천 성적표 — 같은 규칙의 무작위 종목·지수와 비교. DB에 쓰지 않는다.
+on:
+  workflow_dispatch:
+  push:
+    branches: ['improve/**', 'feature/**']
+    paths:
+      - 'scripts/parent_scorecard.py'
+      - '.github/workflows/parent-scorecard.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  score:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+      - run: pip install -r requirements.txt
+      - name: Score
+        env:
+          DATABASE_URL: ${{ secrets.DATABASE_URL }}
+          PYTHONUTF8: "1"
+        run: python scripts/parent_scorecard.py
