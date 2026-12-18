@@ -35,19 +35,68 @@ def _guarded(code: str, f: dict, i: dict) -> dict:
     return g
 
 
-def _row(code: str, f: dict, i: dict) -> str:
+def _signals(code: str, f: dict, events_by_code: dict | None, parent_tags: dict | None = None) -> str:
+    """하우스 검증 신호(✔)·모회사 판단·최근 공시를 코드가 표시 — LLM이 신호를 지어내지 않게."""
+    tags = list((parent_tags or {}).get(code, []))[:3]
+    evs = (events_by_code or {}).get(code, [])
+    if any("자사주" in (e.get("event_type") or "") and "취득" in (e.get("event_type") or "") + (e.get("summary") or "")
+           for e in evs):
+        tags.append("✔자사주취득")
+    if f.get("is_fin") is False and f.get("per") and 0 < f["per"] <= 10 and f.get("pbr") and 0 < f["pbr"] <= 1:
+        tags.append("✔저PER·저PBR")
+    for e in evs[:2]:
+        tags.append(f"공시 {e['date'][5:]} {e.get('event_type', '')}")
+    return ", ".join(tags)
+
+
+def _row(code: str, f: dict, i: dict, events_by_code: dict | None = None, parent_tags: dict | None = None) -> str:
     g = _guarded(code, f, i)
     ma20, ma60 = i.get("ma20"), i.get("ma60")
     pos20 = (i["close"] / ma20 - 1) * 100 if ma20 else None
     pos60 = (i["close"] / ma60 - 1) * 100 if ma60 else None
-    return " | ".join([code, f.get("name") or "", _f(i.get("close"), 0), _f(g["market_cap_억"], 0),
-                       _f(g["per"]), _f(g["pbr"], 2), _f(pos20), _f(pos60), _f(i.get("rsi14"), 0),
-                       _f(i.get("vol_ratio")), _f(i.get("ret_5d")), _f(i.get("ret_1m")), _f(i.get("ret_3m")),
-                       _f(i.get("div_yield"))])
+    eps, ceps = f.get("eps"), f.get("cns_eps")
+    eg = (ceps / eps - 1) * 100 if eps and eps > 0 and ceps else None
+    return " | ".join([code, f.get("name") or "", f.get("industry_name") or "", _f(i.get("close"), 0),
+                       _f(g["market_cap_억"], 0), _f(g["per"]), _f(g["pbr"], 2), _f(eg, 0), _f(pos20), _f(pos60),
+                       _f(i.get("rsi14"), 0), _f(i.get("vol_ratio")), _f(i.get("ret_5d")), _f(i.get("ret_1m")),
+                       _f(i.get("ret_3m")), _f(i.get("div_yield")), _signals(code, f, events_by_code, parent_tags)])
 
 
-_HEADER = ("코드 | 종목명 | 종가 | 시총(억) | PER | PBR | 20일선대비% | 60일선대비% | RSI14 | 거래량배수 | "
-           "5일% | 1개월% | 3개월% | 배당수익률%")
+def _ptags(ctx) -> dict:
+    return (ctx.get("parent") or {}).get("tags") or {}
+
+
+def events_by_code(ctx) -> dict:
+    out: dict[str, list] = {}
+    for e in ctx.get("events", []):
+        out.setdefault(e["stock_code"], []).append(e)
+    return out
+
+
+def _house(ctx) -> str:
+    """하우스 컨텍스트(철학·투자관·국면·업종 전망·교훈) + 모회사 일일 리서치 패키지."""
+    out = ""
+    try:
+        from services.league.house import context
+        out = context(ctx["day"], ctx.get("ind"))
+    except Exception as e:
+        logger.warning("[리그·LLM] 하우스 컨텍스트 실패: %s", e)
+    pkg = ctx.get("parent")
+    if pkg and pkg.get("text"):
+        out = pkg["text"] + "\n\n" + out
+    return out
+
+
+def _charter() -> str:
+    try:
+        from services.league.house import charter_digest
+        return charter_digest()
+    except Exception:
+        return ""
+
+
+_HEADER = ("코드 | 종목명 | 업종 | 종가 | 시총(억) | PER | PBR | 예상EPS증가% | 20일선대비% | 60일선대비% | RSI14 | "
+           "거래량배수 | 5일% | 1개월% | 3개월% | 배당수익률% | 모회사 판단·하우스 신호·최근 공시")
 _RULE = "주어진 데이터에 없는 수치를 만들지 마십시오. 표에 없는 종목코드는 무효 처리됩니다."
 
 
@@ -93,11 +142,12 @@ def pick_theme(ctx) -> list[tuple[str, str]]:
     if not cands:
         ctx["llm_note"] = "후보 없음"
         return []
-    lines = [f"판단일 {ctx['day']} 장 마감 기준. 빈자리 {ctx.get('free_slots', 0)}개.", "",
+    evc = events_by_code(ctx)
+    lines = [_house(ctx), "", f"판단일 {ctx['day']} 장 마감 기준. 빈자리 {ctx.get('free_slots', 0)}개.", "",
              "[후보 표] " + _HEADER + " | 후보 사유"]
     for c, why in cands:
-        lines.append(_row(c, ctx["fund"][c], ctx["ind"][c]) + " | " + why)
-    raw = _call(ctx.get("llm"), THEME_SYSTEM, "\n".join(lines))
+        lines.append(_row(c, ctx["fund"][c], ctx["ind"][c], evc, _ptags(ctx)) + " | " + why)
+    raw = _call(ctx.get("llm"), _with_charter(THEME_SYSTEM, ctx.get("strategy")), "\n".join(lines))
     obj = extract_json(raw or "", dict)
     if not obj or not isinstance(obj.get("picks"), list):
         ctx["llm_note"] = "파싱 실패(판단 없음)"
@@ -129,8 +179,9 @@ def ai_pool(ctx, held: set[str]) -> list[str]:
     usable = [(c, f) for c, f in ctx["fund"].items() if c in ctx["ind"] and ctx["ind"][c].get("date") == ctx["day"]]
     by_sig = [c for c, _ in sorted(usable, key=lambda x: (-(x[1].get("score") or 0), -(x[1].get("mcap_eok") or 0)))[:40]]
     by_cap = [c for c, _ in sorted(usable, key=lambda x: -(x[1].get("mcap_eok") or 0))[:30]]
+    by_parent = [c for c in _ptags(ctx) if c in ctx["fund"]]
     pool = []
-    for c in by_sig + by_cap + sorted(held):
+    for c in by_parent[:20] + by_sig + by_cap + sorted(held):
         if c not in pool and c in ctx["ind"] and c in ctx["fund"]:
             pool.append(c)
     return pool
@@ -177,7 +228,7 @@ def parse_ai(raw: str, allowed: set[str]) -> dict | None:
 
 def decide_ai(ctx, state: dict, nav: float, perf_line: str) -> dict | None:
     pool = ai_pool(ctx, set(state["positions"]))
-    lines = [f"판단일 {ctx['day']} 장 마감 기준(주문은 다음 거래일 시가 체결).",
+    lines = [_house(ctx), "", f"판단일 {ctx['day']} 장 마감 기준(주문은 다음 거래일 시가 체결).",
              f"[내 계좌] 평가액 {nav:,.0f}원 · 현금 {state['cash']:,.0f}원 · {perf_line}"]
     if state["positions"]:
         lines.append("[보유] 코드 | 평단 | 종가 | 손익% | 보유일 | 손절선")
@@ -188,12 +239,95 @@ def decide_ai(ctx, state: dict, nav: float, perf_line: str) -> dict | None:
     else:
         lines.append("[보유] 없음")
     lines += ["", "[후보 표] " + _HEADER]
-    lines += [_row(c, ctx["fund"][c], ctx["ind"][c]) for c in pool]
-    raw = _call(ctx.get("llm"), AI_SYSTEM, "\n".join(lines))
+    evc = events_by_code(ctx)
+    lines += [_row(c, ctx["fund"][c], ctx["ind"][c], evc, _ptags(ctx)) for c in pool]
+    raw = _call(ctx.get("llm"), _with_charter(AI_SYSTEM, ctx.get("strategy")), "\n".join(lines))
     parsed = parse_ai(raw, set(pool) | set(state["positions"]))
     if parsed is not None:
         parsed["raw"] = raw
     return parsed
+
+
+# ── 하우스 철학 결합 ───────────────────────────────────────────
+
+def _with_charter(system: str, strat=None) -> str:
+    """스타일 지시 앞에 사용자 투자 에이전트의 헌장(철학·판단 원칙)을 붙인다."""
+    from services.league.house import mandate
+    parts = []
+    ch = _charter()
+    if ch:
+        parts.append("[하우스 투자 철학 — 당신이 속한 투자 조직의 판단 기준. 반드시 이 기준으로 사고하라]\n" + ch)
+    if strat is not None:
+        parts.append(mandate(strat))
+    parts.append(system)
+    return "\n\n".join(parts)
+
+
+# ── 투자위원회 심사 (규칙형 스타일 투자자 공통, 2026-12-18) ─────────
+
+REVIEW_SYSTEM = f"""당신은 위 하우스의 투자위원회 위원이며, 이 스타일 투자자의 최종 매수 결정권자입니다.
+스타일 규칙(코드)이 1차로 고른 후보를 하우스 철학으로 심사합니다. 규칙에 맞는다는 사실만으로는 매수 근거가 아닙니다.
+각 승인 종목은 하우스의 3가지 질문에 답해야 합니다:
+ ① 왜 지금인가(시장이 무엇을 놓치고 있나, 이 스타일의 보유 기간 안에서) ② 무엇이 이 판단을 무너뜨리나(측정 가능한 조건)
+ ③ 손익비가 이 스타일의 손절·익절 규칙 대비 충분한가.
+하우스 국면 플레이북·업종 전망·학습 교훈·월간 투자관과 어긋나는 후보는 거절하고 이유를 쓰십시오.
+보유 종목 중 투자 근거가 훼손된 것(가격 하락만으로는 안 됨)이 있으면 exit로 제안할 수 있습니다.
+마땅한 후보가 없으면 approve를 비워 두는 것이 정답입니다(현금도 결정이다).
+{_RULE}
+JSON 하나만 출력:
+{{"approve": [{{"code": "000000", "why_now": "1문장", "breaks_if": "측정 가능한 조건", "reason": "승인 요지 1문장"}}],
+ "reject": [{{"code": "000000", "reason": "거절 이유 1문장"}}],
+ "exit": [{{"code": "000000", "reason": "근거 훼손 사유 1문장"}}],
+ "view": "오늘 이 스타일 관점의 시장 판단 1문장"}}
+approve는 선호 순서대로 최대 {{max_n}}개."""
+
+
+def parse_review(raw: str, cand_codes: set[str], held: set[str], max_n: int) -> dict | None:
+    obj = extract_json(raw or "", dict)
+    if not obj or not isinstance(obj.get("approve"), list):
+        return None
+
+    def norm(x):
+        c = str((x or {}).get("code", "")).strip()
+        return c.zfill(6) if c.isdigit() else c
+
+    approve, seen = [], set()
+    for a in obj["approve"]:
+        c = norm(a)
+        if c in cand_codes and c not in seen and len(approve) < max_n:
+            seen.add(c)
+            why = str(a.get("why_now", ""))[:90]
+            brk = str(a.get("breaks_if", ""))[:70]
+            approve.append((c, f"[위원회 승인] {str(a.get('reason', ''))[:90]} · 지금: {why} · 무너지는 조건: {brk}"))
+    reject = [(norm(r), str(r.get("reason", ""))[:110]) for r in (obj.get("reject") or [])
+              if isinstance(r, dict) and norm(r) in cand_codes and norm(r) not in seen]
+    exits = [(norm(e), "근거 훼손(위원회): " + str(e.get("reason", ""))[:100]) for e in (obj.get("exit") or [])
+             if isinstance(e, dict) and norm(e) in held]
+    return {"approve": approve, "reject": reject, "exit": exits, "view": str(obj.get("view", ""))[:200]}
+
+
+def review_candidates(strat, ctx, state: dict, cands: list[tuple[str, str]], max_n: int) -> dict | None:
+    """규칙 후보 → 하우스 철학 심사. 실패(호출·해석)면 None = '판단 없음'(신규 진입 없음)."""
+    evc = events_by_code(ctx)
+    cands = [(c, r) for c, r in cands if c in ctx["fund"] and c in ctx["ind"]]
+    lines = [_house(ctx), "", f"판단일 {ctx['day']} 장 마감 기준(주문은 다음 거래일 시가 체결). 승인 가능 최대 {max_n}개."]
+    if state["positions"]:
+        lines.append("[이 투자자의 보유] 코드 | 종목명 | 평단 | 종가 | 손익% | 보유일 | 편입 근거")
+        for c, p in state["positions"].items():
+            last = p.get("last") or p["avg"]
+            nm = (ctx["fund"].get(c) or {}).get("name", "")
+            lines.append(f"{c} | {nm} | {p['avg']:,.0f} | {last:,.0f} | {(last / p['avg'] - 1) * 100:+.1f}% | "
+                         f"{p.get('days', 0)} | {str(p.get('reason', ''))[:80]}")
+    else:
+        lines.append("[이 투자자의 보유] 없음")
+    lines += ["", "[스타일 규칙 1차 후보] " + _HEADER + " | 규칙 근거"]
+    lines += [_row(c, ctx["fund"][c], ctx["ind"][c], evc, _ptags(ctx)) + " | " + r[:100] for c, r in cands]
+    system = _with_charter(REVIEW_SYSTEM.replace("{max_n}", str(max_n)), strat)
+    raw = _call(ctx.get("llm"), system, "\n".join(lines))
+    out = parse_review(raw, {c for c, _ in cands}, set(state["positions"]), max_n)
+    if out is not None:
+        out["raw"] = raw
+    return out
 
 
 def summary_json(d: dict) -> str:
