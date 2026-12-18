@@ -479,3 +479,21 @@ def test_snapshot_survives_old_config_and_uses_one_query(league_db, monkeypatch)
     assert snap["started"] and len(snap["investors"]) == 8
     assert per_pf and not any(per_pf)              # 화면 조회 중에는 전부 일괄 캐시에서 읽는다(포트폴리오별 쿼리 없음)
     assert R._SERIES_CACHE is None
+
+
+def test_league_page_has_no_external_cdn(monkeypatch):
+    """2026-12-18 사고: 외부 CDN 의존으로 화면이 '불러오는 중'에 멈춤 — 화면 구성요소는 자체 서버에서만."""
+    import base64
+    import importlib
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("WEB_PASSWORD", "secret")
+    import web.app as web_app
+    importlib.reload(web_app)
+    c = TestClient(web_app.app)
+    auth = {"Authorization": "Basic " + base64.b64encode(b"u:secret").decode()}
+    r = c.get("/league", headers=auth)
+    assert r.headers.get("cache-control") == "no-store"
+    for bad in ("unpkg.com", "cdn.tailwindcss.com", "cdn.jsdelivr.net"):
+        assert bad not in r.text
+    for path in ("/static/league/league.css", "/static/league/alpine-3.17.6.min.js", "/static/league/chart-4.6.3.umd.js"):
+        assert c.get(path).status_code == 200            # 인증 없이도 받아진다(데이터 아님)

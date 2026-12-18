@@ -159,7 +159,9 @@ async def league_sw():
 @app.get("/league", response_class=HTMLResponse)
 async def league_page(request: Request, _: None = Depends(_check_auth)):
     """AI 투자운영사 현황 (2026-12-17) — 필요할 때 언제든 열어보는 화면(텔레그램 발송 대신)."""
-    return templates.TemplateResponse(request, "league.html", {})
+    resp = templates.TemplateResponse(request, "league.html", {})
+    resp.headers["Cache-Control"] = "no-store"     # 옛 화면이 캐시에 남아 수정이 안 보이는 일 방지
+    return resp
 
 
 @app.get("/api/league")

@@ -190,6 +190,7 @@ pass/fail 임계값을 걸면 오판만 낸다. 대신 과거 추천이 실제�
 - 설정(월 목표·졸업 기준·비용)은 첫 실행 때 `system_settings`(`league.config`)에 고정 — **사후 변경 금지**(운 좋은 결과를 실력으로 착각하게 됨). 전략 규칙을 바꾸려면 새 리그로 다시 시작.
 - 보는 곳: **웹 `/league`**(Basic 인증, `/api/league` = `report.snapshot()`) — 순위표·보유 종목(손절/익절선·편입 근거)·매매 기록·예약 주문·실행력·졸업 판정·수익률 차트. 텔레그램 발송 없음(사용자가 원치 않음 — 발송 경로를 추가하려면 사용자 승인 + claim 가드). `report.daily_report()` 텍스트는 `--type league-report` 수동 확인용.
 - **알림 정책(2026-12-17 사용자 요청)**: 리그 관련 실패·누락은 텔레그램으로 보내지 않는다 — `job_ledger.ALERT_SILENCED_JOBS`로 헬스체크 경보에서 제외(기대목록에는 유지). 대신 웹 `/league` 상단 배너(`report.last_run()`)에 표시하고, GH Actions `league-catchup.yml`(평일 19:20·21:20 KST)이 그날 성공 흔적이 없으면 자동 재실행한다(항상 exit 0 — GitHub 실패 메일도 안 가게).
+- 화면 구성요소(CSS·Alpine·Chart.js)는 `web/static/league/`에서 자체 제공 — 외부 CDN 금지(2026-12-18 폰에서 CDN 미로딩으로 "불러오는 중" 멈춤). 화면 클래스를 바꾸면 `league.css`를 Tailwind CLI로 다시 빌드할 것.
 - 앱 설치: `/league`는 PWA(매니페스트·아이콘 `web/static/league/`, 서비스워커 `/league-sw.js`, 캐시 없음) — 휴대폰 '홈 화면에 추가'·PC 크롬 '앱 설치'로 바로가기. 아이콘·매니페스트만 인증 예외(`_PUBLIC_PREFIXES`), 데이터는 계속 Basic 인증.
 - `clients/kis_paper_client.py`(모의투자 서버 고정, `KIS_PAPER_*`)는 남겨두었으나 리그에는 미연결 — 모의계좌 1개로 7명을 구분할 수 없음. `ENABLE_KIS_TRADING`은 켜지 말 것.
 
