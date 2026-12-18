@@ -53,7 +53,9 @@ def build(day: str) -> dict:
     if rep:
         d, rt, mdir, body = rep[0]
         body = " ".join(str(body or "").split())[:1400]
-        parts.append(f"[모회사 최신 CEO 브리핑 — {d} {rt}] 시장 방향: {mdir or 'N/A'}\n{body}")
+        parts.append(f"[모회사 최신 CEO 브리핑 — {d} {rt}] 시장 방향: {mdir or 'N/A'}\n"
+                     "(주의: 이 브리핑의 매수·매도·비중 조언은 고객 실계좌 기준이다. 당신 장부의 보유·현금과 무관하니 "
+                     "시장 판단·업종·종목 견해만 참고하라)\n" + body)
 
     recs = recommendations(day)
     if recs:
