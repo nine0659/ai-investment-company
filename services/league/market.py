@@ -1,4 +1,4 @@
-"""리그용 시장 데이터: 유동성 유니버스(전종목 스크리닝 스냅샷) + 일봉 일괄 수집 → 지표.
+"""투자운영사용 시장 데이터: 유동성 유니버스(전종목 스크리닝 스냅샷) + 일봉 일괄 수집 → 지표.
 
 - 유니버스: 판단일(D) 이하 마지막 universe_screen_daily 스냅샷 중 시총 3,000억+ (거래 가능한 유동성 하한).
 - 일봉: yfinance 일괄 다운로드(종목별 호출 금지 규칙), 100종목 묶음, 묶음마다 메모리 해제·가드.
@@ -59,14 +59,14 @@ def fetch_indicators(codes: dict[str, str], day: str, chunk: int = 100) -> tuple
     end = (_date.fromisoformat(day) + timedelta(days=3)).isoformat()
     start = (_date.fromisoformat(day) - timedelta(days=400)).isoformat()
     for i in range(0, len(items), chunk):
-        memory_watch.guard("리그 일봉 수집")
+        memory_watch.guard("투자운영사 일봉 수집")
         part = items[i:i + chunk]
         dl = part + ["005930.KS"] if len(part) < 2 else part
         try:
             df = yf.download(dl, start=start, end=end, interval="1d", group_by="ticker", progress=False,
                              threads=False, auto_adjust=False, actions=True)
         except Exception as e:
-            logger.warning("[리그] 일봉 다운로드 실패: %s", e)
+            logger.warning("[투자운영사] 일봉 다운로드 실패: %s", e)
             continue
         for tk in part:
             try:
@@ -108,7 +108,7 @@ def fetch_kospi_close(day: str) -> float | None:
         if len(h):
             return float(h["Close"].iloc[-1])
     except Exception as e:
-        logger.warning("[리그] KOSPI 종가 실패: %s", e)
+        logger.warning("[투자운영사] KOSPI 종가 실패: %s", e)
     return None
 
 
@@ -119,5 +119,5 @@ def fetch_base_rate() -> float | None:
         if pts:
             return float(pts[-1][1])
     except Exception as e:
-        logger.warning("[리그] 기준금리 실패: %s", e)
+        logger.warning("[투자운영사] 기준금리 실패: %s", e)
     return None

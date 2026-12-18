@@ -30,7 +30,7 @@ def _q(sql: str, params: dict) -> list:
         with get_conn() as conn:
             return conn.execute(text(sql), params).fetchall()
     except Exception as e:
-        logger.warning("[리그·모회사] 조회 실패(건너뜀): %s", e)
+        logger.warning("[투자운영사·모회사] 조회 실패(건너뜀): %s", e)
         return []
 
 
@@ -96,6 +96,15 @@ def build(day: str) -> dict:
         parts.append(f"[모회사 KOSPI 전망 — {d}] {dr} (확률 {pr if pr is not None else 'N/A'}%, 예상 범위 "
                      f"{lo if lo is not None else '?'}~{hi if hi is not None else '?'}%) · 근거: {str(why or '')[:120]} · "
                      f"틀리는 조건: {str(wrong or '')[:80]}")
+
+    sc = _q("SELECT value FROM system_settings WHERE key='parent.scorecard'", {})
+    if sc:
+        try:
+            obj = json.loads(sc[0][0])
+            parts.append(f"[모회사 추천의 과거 성적 — 코드 계산, {obj.get('as_of')} 기준] {obj.get('summary')}\n"
+                         "→ 모회사 판단을 그대로 믿지 말고, 이 성적만큼만 가중하라.")
+        except Exception:
+            pass
 
     available = bool(parts)
     head = ("[모회사(투자자문 에이전트) 일일 리서치 패키지 — 당신은 이 회사의 자회사 운용역이다. 모회사의 판단을 "

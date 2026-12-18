@@ -30,7 +30,7 @@ def charter_digest() -> str:
     try:
         from agents.ceo_agent import _CIO_CHARTER as C
     except Exception as e:
-        logger.warning("[리그·하우스] 헌장 로드 실패: %s", e)
+        logger.warning("[투자운영사·하우스] 헌장 로드 실패: %s", e)
         return ""
     start = C.find("[정체성")
     cut = C.find("[출력 원칙]")
@@ -46,7 +46,7 @@ def _safe(name: str, fn) -> str:
     try:
         return (fn() or "").strip()
     except Exception as e:
-        logger.warning("[리그·하우스] %s 실패(건너뜀): %s", name, e)
+        logger.warning("[투자운영사·하우스] %s 실패(건너뜀): %s", name, e)
         return ""
 
 
@@ -56,14 +56,14 @@ def _kospi_chg(ind: dict) -> float | None:
 
 
 def context(day: str, ind: dict | None = None) -> str:
-    """하루 1회 조립(프로세스 캐시). 리그 LLM 투자자 전원이 같은 하우스 판단 재료를 받는다."""
+    """하루 1회 조립(프로세스 캐시). 투자운영사 자회사 전원이 같은 하우스 판단 재료를 받는다."""
     if day in _CACHE:
         return _CACHE[day]
     parts = []
     prof = _safe("고객 프로필", lambda: __import__("services.profile_service", fromlist=["x"])
                  .get_profile_context(include_holdings=False))
     if prof:
-        parts.append(prof.replace("이 조언의 대상", "이 리그가 '따라 할 투자자'를 찾아주려는 대상"))
+        parts.append(prof.replace("이 조언의 대상", "이 투자운영사가 '따라 할 투자자'를 찾아주려는 대상"))
     th = _safe("월간 투자관", lambda: __import__("services.thesis_service", fromlist=["x"]).get_thesis_ceo_summary())
     if th:
         parts.append("[하우스 월간 투자관 — 매크로·사이클 판단의 기준]\n" + th)

@@ -1,4 +1,4 @@
-"""가상 투자자 리그 (2026-12-17) — 지표·장부 체결 규칙·전략 선정·LLM 환각 차단·전 과정 회귀 테스트."""
+"""AI 투자운영사 (2026-12-17) — 지표·장부 체결 규칙·전략 선정·LLM 환각 차단·전 과정 회귀 테스트."""
 import json
 
 import pytest
@@ -248,7 +248,7 @@ def test_full_week(league_db):
         assert conn.execute(text("SELECT count(*) FROM ai_inv_trades WHERE date=:d"), {"d": DAYS[4]}).scalar() == n_tr
 
     rep = daily_report(DAYS[4])
-    for s in ("가상 투자자 리그", "오늘 체결", "예약 주문", "주간 실행력", "졸업 판정", "표본"):
+    for s in ("AI 투자운영사", "오늘 체결", "예약 주문", "주간 실행력", "졸업 판정", "표본"):
         assert s in rep
 
     from services.league.report import snapshot

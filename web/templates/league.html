@@ -45,7 +45,7 @@
       <div x-show="loading" class="muted text-sm">불러오는 중…</div>
       <div x-show="err" x-cloak class="text-red-400 text-sm" x-text="err"></div>
       <div x-show="!loading && !err && !d.started" x-cloak class="card p-5 text-sm muted"
-           x-text="d.restarting ? '새 구조(모회사-자회사)로 리그를 다시 시작하는 중입니다. 오늘 18:05 정산 후부터 표시됩니다.'
+           x-text="d.restarting ? '새 구조(모회사-자회사)로 투자운영사를 다시 시작하는 중입니다. 오늘 18:05 정산 후부터 표시됩니다.'
                                 : '아직 운용 전입니다. 평일 18:05 첫 정산 후 다음 거래일부터 체결이 시작됩니다.'"></div>
       <button x-show="err" x-cloak @click="err=''; loading=true; load()" class="text-sm rounded-xl px-4 py-2 bg-white/10">다시 불러오기</button>
 

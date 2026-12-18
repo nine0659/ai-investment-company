@@ -5,7 +5,8 @@
   그것도 '코드가 만든 후보 목록 안에서 고르기'만 한다.
 - 각 선정 함수는 판단일(D) 확정 봉까지만 본다. 주문은 다음 거래일 시가에 체결된다.
 - 손절·익절·트레일링·최대 보유일은 진입 시 고정되어 장부가 기계적으로 집행한다(실행력 측정 대상).
-- 월 목표(monthly_target_pct)는 비용 차감 후 기준의 '제안값'이며 실험 시작 시 설정에 고정된다.
+- 월 목표(monthly_target_pct)는 비용 차감 후 기준. 2026-12-18 현실화: 월 0.8~1.2%(연 10~15%) — 연 10~15%를
+  꾸준히 내면 상위권 운용 성과다. 처음 제안한 월 2%(연 약 27%)는 세계 최상위 수준이라 '못 채워도 정상'인 목표였다.
 """
 from __future__ import annotations
 
@@ -125,22 +126,22 @@ def sel_theme(ctx):
 
 STRATEGIES: list[Strategy] = [
     Strategy("pullback", "눌림목 스윙", "스윙(며칠~3주)", "기술적 분석", "눌림목", "slot",
-             5, 19, 5, 10, None, 15, 2.0, sel_pullback),
+             5, 19, 5, 10, None, 15, 1.2, sel_pullback),
     Strategy("momentum", "모멘텀·돌파 추세추종", "스윙(1~8주)", "기술적 분석·모멘텀", "돌파·추세추종", "slot",
-             5, 19, 7, None, 10, 40, 2.0, sel_breakout, exit_breakout),
+             5, 19, 7, None, 10, 40, 1.2, sel_breakout, exit_breakout),
     Strategy("reversion", "역추세 반등", "스윙(며칠~2주)", "기술적 분석", "역추세(평균회귀)", "slot",
-             5, 19, 8, None, None, 10, 1.5, sel_reversion, exit_reversion),
+             5, 19, 8, None, None, 10, 1.0, sel_reversion, exit_reversion),
     Strategy("value", "퀀트 가치", "포지션(월 1회 교체)", "퀀트·가치투자", "규칙 기반 리밸런싱", "monthly",
-             10, 9.5, None, None, None, None, 1.0, sel_value),
+             10, 9.5, None, None, None, None, 0.8, sel_value),
     Strategy("growth", "성장주 중기", "포지션(수개월)", "성장주", "추세 확인 후 보유", "monthly",
-             8, 12, 15, None, None, None, 1.5, sel_growth, exit_growth),
+             8, 12, 15, None, None, None, 1.0, sel_growth, exit_growth),
     Strategy("theme", "테마·이슈 스윙(AI 해석)", "스윙(며칠~3주)", "테마·이슈", "공시·수급 모멘텀", "slot",
-             5, 19, 7, 15, None, 15, 2.0, sel_theme, None, uses_llm=True),
+             5, 19, 7, 15, None, 15, 1.2, sel_theme, None, uses_llm=True),
     Strategy("parent", "모회사 추천 추종", "모회사 추천 기간(최대 45거래일)", "모회사(투자자문 에이전트) 추천",
              "추천 그대로 — 목표가·손절가 준수", "parent",
-             10, 10, None, None, None, 45, 1.5, None, None),
+             10, 10, None, None, None, 45, 1.0, None, None),
     Strategy("ai", "AI 종합 재량", "자유(매일 판단)", "종합(가치·성장·기술적)", "재량", "target",
-             10, 20, 10, None, None, None, 1.5, None, None, uses_llm=True),
+             10, 20, 10, None, None, None, 1.0, None, None, uses_llm=True),
 ]
 
 BY_ID = {s.id: s for s in STRATEGIES}
