@@ -55,7 +55,7 @@ def rule_id(sid: str) -> str:
 
 
 def has_rule_shadow(strat) -> bool:
-    return strat.mode != "target"
+    return strat.mode not in ("target", "parent")
 
 
 def all_portfolios() -> list[str]:
@@ -63,6 +63,14 @@ def all_portfolios() -> list[str]:
     for s in STRATEGIES:
         out += [s.id] + twin_ids(s.id) + ([rule_id(s.id)] if has_rule_shadow(s) else [])
     return out + ["etf"]
+
+
+def prev_trading_day(day: str) -> str:
+    from utils.market_calendar import is_krx_trading_day
+    d = _date.fromisoformat(day) - timedelta(days=1)
+    while not is_krx_trading_day(d):
+        d -= timedelta(days=1)
+    return d.isoformat()
 
 
 def next_trading_day(day: str) -> str:
@@ -281,8 +289,9 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
     with get_conn() as conn:
         conn.execute(text("DELETE FROM ai_inv_trades WHERE date=:d"), {"d": day})
     stale_total = 0
+    parent_orders = _parent_follow_orders(day, states, today_bars, fund)
     for pf, st in states.items():
-        orders = todays.get(pf, [])
+        orders = todays.get(pf, []) + parent_orders.get(pf, [])
         if pf == "etf" and orders:
             orders = [{"code": ETF_CODE, "side": "buy", "qty": 10**9, "meta": {"reason": "KOSPI200 ETF 단순보유 시작"}}]
         fills = L.apply_orders(st, orders, opens, day)
@@ -299,7 +308,9 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
 
     # 2) 다음 거래일 주문 사전 기록
     nxt = next_trading_day(day)
-    ctx = {"day": day, "ind": ind, "fund": fund, "llm": llm, "events": _recent_events(day)}
+    from services.league import parent as P
+    pkg = P.build(day)
+    ctx = {"day": day, "ind": ind, "fund": fund, "llm": llm, "events": _recent_events(day), "parent": pkg}
     notes = {}
     for strat in STRATEGIES:
         notes[strat.id] = _plan_strategy(strat, states, ctx, nxt)
@@ -320,7 +331,8 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
 
     status = "fail" if kospi is None else "success"
     detail = (f"스냅샷 {snap}, 일봉 {fresh}/{len(codes)}, 직전가 대체 {stale_total}, KOSPI {kospi}, "
-              f"LLM: {notes.get('theme', '')[:40]} / {notes.get('ai', '')[:40]}")
+              f"모회사 자료 {'있음' if pkg['available'] else '없음'}(추천 {len(pkg['recs'])}건), "
+              f"모회사 추종 신규 {len(parent_orders.get('parent', []))}건")
     record_job("league_daily", status, detail)
     return {"status": status, "detail": detail, "day": day, "next_day": nxt}
 
@@ -412,9 +424,73 @@ def _plan_strategy(strat, states: dict, ctx: dict, nxt: str) -> str:
         else:
             for pf in [strat.id, rule_id(strat.id)] + twin_ids(strat.id):
                 _save_plan(nxt, pf, _rule_exits(strat, states[pf], ctx["ind"], ctx["day"]))
+    elif strat.mode == "parent":
+        # 모회사 추종: 신규 진입은 다음 날 정산 때 그날 발행된 추천으로 시가 체결(_parent_follow_orders).
+        # 여기서는 보유기간 만료 청산만 예약한다.
+        for pf in [strat.id] + twin_ids(strat.id):
+            _save_plan(nxt, pf, _rule_exits(strat, states[pf], ctx["ind"], ctx["day"]))
     else:   # target (AI 종합 재량)
         note = _plan_ai(strat, states, dict(ctx, strategy=strat), nxt)
     return note
+
+
+def _parent_follow_orders(day: str, states: dict, bars: dict, fund: dict) -> dict[str, list[dict]]:
+    """모회사 직접 추종 자회사 + 쌍둥이의 오늘(D) 시가 매수 주문.
+
+    (직전 거래일, D]에 발행된 모회사 추천(장전 08:20·주말 발행 = D 시가 이전 공개)을 D 시가에 산다.
+    손절가·목표가는 모회사가 제시한 가격 그대로. 시가가 이미 손절가 이하이거나 목표가 이상이면 따르지 않는다.
+    쌍둥이: 같은 날 같은 수, 무작위 종목, 같은 손절·목표 거리(%).
+    """
+    from services.league import parent as P
+    strat = BY_ID.get("parent")
+    if not strat or "parent" not in states:
+        return {}
+    try:
+        recs = P.new_recs_for(day, prev_trading_day(day))
+    except Exception as e:
+        logger.warning("[리그] 모회사 추천 조회 실패: %s", e)
+        return {}
+    st = states["parent"]
+    closes_prev = {c: p.get("last") for c, p in st["positions"].items()}
+    nav, _ = L.nav_of(st, closes_prev)
+    out, dists = [], []
+    seen = set(st["positions"])
+    for r in recs:
+        c, b = r["code"], bars.get(r["code"])
+        if c in seen or not b or len(st["positions"]) + len(out) >= strat.max_pos:
+            continue
+        o = b["open"]
+        stop, target = r.get("stop"), r.get("target")
+        if (stop and o <= stop) or (target and o >= target):
+            continue
+        seen.add(c)
+        qty = int(nav * strat.weight_pct / 100 // o)
+        if qty <= 0:
+            continue
+        reason = f"[모회사 추천 {r['date']}] {str(r.get('rationale') or '')[:100]}"
+        out.append({"code": c, "side": "buy", "qty": qty,
+                    "meta": {"stop_price": stop, "target_price": target, "max_hold": strat.max_hold,
+                             "stop_pct": None if stop else 15, "reason": reason}})
+        dists.append(((1 - stop / o) * 100 if stop else 15, (target / o - 1) * 100 if target else None))
+    result = {"parent": out}
+    usable = sorted(c for c in bars if c in fund)
+    for tw in twin_ids("parent"):
+        tst = states[tw]
+        rng = random.Random(f"{day}:{tw}")
+        pool = [c for c in usable if c not in tst["positions"]]
+        rng.shuffle(pool)
+        tnav, _ = L.nav_of(tst, {c: p.get("last") for c, p in tst["positions"].items()})
+        room = strat.max_pos - len(tst["positions"])
+        orders = []
+        for c, (sp, tp) in zip(pool, dists[:max(room, 0)]):
+            o = bars[c]["open"]
+            qty = int(tnav * strat.weight_pct / 100 // o) if o else 0
+            if qty > 0:
+                orders.append({"code": c, "side": "buy", "qty": qty,
+                               "meta": {"stop_pct": sp, "target_pct": tp, "max_hold": strat.max_hold,
+                                        "reason": "무작위 진입(대조군)"}})
+        result[tw] = orders
+    return result
 
 
 def _capped(strat, n_new: int):
@@ -511,6 +587,12 @@ def run_check(day: str | None = None, fetcher=None, llm=None) -> str:
                      f"20일선 {sample['ma20'] or 0:,.0f}, RSI {sample['rsi14'] or 0:.0f}, 거래량배수 {sample['vol_ratio'] or 0:.2f}")
     ctx = {"day": day, "ind": ind, "fund": fund, "llm": llm, "events": _recent_events(day), "free_slots": 5}
     lines.append(f"- 최근 7일 호재 공시: {len(ctx['events'])}건")
+    from services.league import parent as P
+    pkg = P.build(day)
+    ctx["parent"] = pkg
+    lines.append(f"- 모회사 리서치 패키지: {'✅' if pkg['available'] else '❌ 없음'} {len(pkg['text'])}자, 추천 {len(pkg['recs'])}건, "
+                 f"모회사 판단 태그 종목 {len(pkg['tags'])}개, 오늘 추종 대상 신규 추천 "
+                 f"{len(P.new_recs_for(day, prev_trading_day(day)))}건")
     from services.league.house import context as _hctx, charter_digest
     hc = _hctx(day, ind)
     lines.append(f"- 하우스 DNA: 헌장 {len(charter_digest())}자, 공용 판단 자료 {len(hc)}자 — "
@@ -518,6 +600,8 @@ def run_check(day: str | None = None, fetcher=None, llm=None) -> str:
                                             ("업종 전망", "업종"), ("학습 교훈", "교훈")) if k in hc))
     for s in STRATEGIES:
         try:
+            if s.mode == "parent":
+                continue
             if s.mode == "target":
                 d = decide_ai(ctx, L.new_state(CAPITAL), CAPITAL, "운용 첫날")
                 if d is None:

@@ -2,275 +2,292 @@
 <html lang="ko">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>가상 투자자 리그</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <title>투자운영사</title>
   <link rel="manifest" href="/static/league/manifest.webmanifest">
-  <meta name="theme-color" content="#0f172a">
+  <meta name="theme-color" content="#0b1220">
   <link rel="icon" href="/static/league/icon-192.png">
   <link rel="apple-touch-icon" href="/static/league/apple-touch-icon.png">
   <meta name="apple-mobile-web-app-capable" content="yes">
   <meta name="mobile-web-app-capable" content="yes">
-  <meta name="apple-mobile-web-app-title" content="투자자 리그">
+  <meta name="apple-mobile-web-app-title" content="투자운영사">
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/alpinejs@3.x.x/dist/cdn.min.js" defer></script>
   <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
   <style>
     [x-cloak] { display: none !important; }
-    body { font-variant-numeric: tabular-nums; }
-    .up { color: #f87171; } .down { color: #60a5fa; } .flat { color: #94a3b8; }
-    th { font-weight: 500; color: #94a3b8; white-space: nowrap; }
-    td, th { padding: 6px 8px; }
-    .bar { height: 6px; border-radius: 3px; background: #1e293b; overflow: hidden; }
-    .bar > div { height: 100%; border-radius: 3px; }
+    body { background: #0b1220; font-variant-numeric: tabular-nums; -webkit-tap-highlight-color: transparent;
+           padding-bottom: env(safe-area-inset-bottom); }
+    .up { color: #f2555a; } .down { color: #4a8cff; } .flat { color: #8b95a7; }
+    .card { background: #131b2c; border-radius: 16px; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .muted { color: #8b95a7; }
+    .tab { flex: 1; text-align: center; padding: 10px 0; font-size: 14px; color: #8b95a7; border-bottom: 2px solid transparent; }
+    .tab.on { color: #fff; border-color: #fff; font-weight: 600; }
   </style>
 </head>
-<body class="bg-slate-900 text-slate-200 min-h-screen" x-data="league()" x-init="load()">
-<div class="max-w-6xl mx-auto p-4 space-y-4">
+<body class="text-slate-100" x-data="app()" x-init="load()" @hashchange.window="route()">
+<div class="max-w-md mx-auto px-4 pt-[max(16px,env(safe-area-inset-top))] pb-8">
 
-  <header class="flex flex-wrap items-end justify-between gap-2">
-    <div>
-      <h1 class="text-xl font-bold">🏁 가상 투자자 리그</h1>
-      <p class="text-xs text-slate-400" x-show="d.started" x-cloak>
-        기준일 <span x-text="d.day"></span> · 시작 <span x-text="d.start_date"></span> ·
-        각 <span x-text="won(d.capital)"></span> 모의 장부 · 수수료·거래세·슬리피지 차감 후
-      </p>
-    </div>
-    <div class="flex gap-2 text-xs" x-show="d.started" x-cloak>
-      <span class="bg-slate-800 rounded px-2 py-1">KOSPI <b :class="cls(d.bench?.kospi_pct)" x-text="pct(d.bench?.kospi_pct)"></b></span>
-      <span class="bg-slate-800 rounded px-2 py-1">KOSPI200 ETF <b :class="cls(d.bench?.etf_pct)" x-text="pct(d.bench?.etf_pct)"></b></span>
-      <span class="bg-slate-800 rounded px-2 py-1">기준금리 누적 <b x-text="pct(d.bench?.rate_pct, 2)"></b></span>
-      <a href="/" class="bg-slate-700 rounded px-2 py-1 hover:bg-slate-600">← 메인</a>
-    </div>
-  </header>
-
-  <div x-show="d.run" x-cloak class="rounded-lg px-3 py-2 text-xs"
-       :class="d.run?.status==='success' ? 'bg-slate-800 text-slate-400' : 'bg-amber-900/60 text-amber-200'">
-    <span x-text="runText()"></span>
-  </div>
-
-  <div x-show="loading" class="text-slate-400">불러오는 중…</div>
-  <div x-show="err" x-cloak class="text-red-400" x-text="err"></div>
-  <div x-show="!loading && !d.started" x-cloak class="bg-slate-800 rounded-xl p-6 text-slate-300">
-    아직 리그가 시작되지 않았습니다. 첫 실행(평일 18:05) 이후 다음 거래일부터 체결이 시작됩니다.
-  </div>
-
-  <!-- 순위표 -->
-  <section x-show="d.started" x-cloak class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-    <template x-for="(v, k) in d.investors" :key="v.id">
-      <button @click="pick(v.id, true)" class="text-left bg-slate-800 rounded-xl p-3 border-2 transition"
-              :class="sel === v.id ? 'border-blue-500' : 'border-transparent hover:border-slate-600'">
-        <div class="flex justify-between items-start">
-          <div class="font-semibold" x-text="(k+1) + '. ' + v.name"></div>
-          <span class="text-[10px] rounded px-1.5 py-0.5"
-                :class="v.graduation==='통과' ? 'bg-green-700' : v.graduation==='미달' ? 'bg-red-800' : 'bg-slate-600'"
-                x-text="'🎓 ' + v.graduation"></span>
+  <!-- ── 목록 화면 ── -->
+  <template x-if="!cur">
+    <div class="space-y-4">
+      <div class="row pt-2">
+        <div>
+          <div class="text-lg font-bold">투자운영사</div>
+          <div class="text-xs muted" x-show="d.started" x-text="d.day + ' 장 마감 기준'"></div>
         </div>
-        <div class="text-[11px] text-slate-400" x-text="v.style.holding + ' · ' + v.style.trading"></div>
-        <div class="text-2xl font-bold mt-1" :class="cls(v.return_pct)" x-text="pct(v.return_pct, 2)"></div>
-        <div class="text-xs" :class="cls(v.cum_amt)" x-text="won(v.cum_amt, true)"></div>
-        <div class="grid grid-cols-3 text-[11px] mt-2 gap-1">
-          <div>오늘<br><span :class="cls(v.today_amt)" x-text="won(v.today_amt, true)"></span></div>
-          <div>이번주<br><span :class="cls(v.week_amt)" x-text="won(v.week_amt, true)"></span></div>
-          <div>이번달<br><span :class="cls(v.month_amt)" x-text="won(v.month_amt, true)"></span></div>
-        </div>
-        <div class="text-[11px] mt-2 text-slate-400">이번달 <span x-text="pct(v.month_pct)"></span> / 목표 <span x-text="v.monthly_target_pct + '%'"></span></div>
-        <div class="bar mt-1"><div :style="`width:${Math.max(0, Math.min(100, v.month_pct / v.monthly_target_pct * 100))}%`"
-             :class="v.month_pct >= v.monthly_target_pct ? 'bg-green-500' : 'bg-amber-500'"></div></div>
-        <div class="text-[11px] mt-1 text-slate-400" x-show="v.rule_return_pct != null">
-          규칙만 따랐다면 <span x-text="pct(v.rule_return_pct, 2)"></span> →
-          하우스 판단 효과 <b :class="cls(v.return_pct - v.rule_return_pct)" x-text="pct(v.return_pct - v.rule_return_pct, 2) + 'p'"></b>
-        </div>
-        <div class="text-[11px] mt-2 text-slate-400">
-          보유 <span x-text="v.holdings.length"></span>종목 · 무작위 대조군 <span x-text="v.twin_beat_pct==null ? '-' : v.twin_beat_pct.toFixed(0) + '% 앞섬'"></span>
-        </div>
-      </button>
-    </template>
-  </section>
-
-  <!-- 상세 -->
-  <template x-if="cur">
-    <section id="detail" class="space-y-4 scroll-mt-2">
-      <div class="bg-slate-800 rounded-xl p-4">
-        <div class="flex flex-wrap justify-between gap-2">
-          <div>
-            <h2 class="text-lg font-bold" x-text="cur.name"></h2>
-            <div class="text-xs text-slate-400" x-text="cur.style.holding + ' · ' + cur.style.selection + ' · ' + cur.style.trading"></div>
-            <div class="text-xs text-slate-400 mt-1" x-text="rules(cur)"></div>
-          </div>
-          <div class="text-right text-sm">
-            <div>평가액 <b x-text="won(cur.nav)"></b> · 현금 <span x-text="won(cur.cash)"></span></div>
-            <div>실현 <span :class="cls(cur.realized)" x-text="won(cur.realized, true)"></span> ·
-                 평가 <span :class="cls(cur.unrealized)" x-text="won(cur.unrealized, true)"></span></div>
-            <div class="text-xs text-slate-400">최대낙폭 <span x-text="pct(cur.mdd_pct)"></span> · 샤프 <span x-text="cur.sharpe==null?'N/A':cur.sharpe.toFixed(2)"></span> · <span x-text="cur.days"></span>거래일</div>
-          </div>
-        </div>
-        <div class="mt-3 h-56"><canvas id="retChart"></canvas></div>
-        <p class="text-[11px] text-slate-500 mt-1">누적 수익률(%) — 이 투자자(하우스 철학 판단) vs 같은 규칙만 기계적으로 따른 경우 vs 무작위 대조군 중앙값 vs KOSPI</p>
+        <a href="/" class="text-xs muted">자문 메인 ›</a>
       </div>
 
-      <div class="bg-slate-800 rounded-xl p-4 overflow-x-auto">
-        <h3 class="font-semibold mb-2">📦 현재 보유 종목</h3>
-        <div x-show="!cur.holdings.length" class="text-sm text-slate-400">보유 종목 없음 (현금 100%)</div>
-        <table x-show="cur.holdings.length" class="w-full text-sm">
-          <thead><tr class="text-left"><th>종목</th><th class="text-right">수량</th><th class="text-right">평단</th><th class="text-right">현재가</th>
-            <th class="text-right">손익</th><th class="text-right">비중</th><th class="text-right">손절선</th><th class="text-right">익절선</th><th class="text-right">보유일</th><th>편입 근거</th></tr></thead>
-          <tbody>
-            <template x-for="h in cur.holdings" :key="h.code">
-              <tr class="border-t border-slate-700">
-                <td><span x-text="h.name"></span> <span class="text-[10px] text-slate-500" x-text="h.code"></span></td>
-                <td class="text-right" x-text="h.qty.toLocaleString()"></td>
-                <td class="text-right" x-text="h.avg.toLocaleString()"></td>
-                <td class="text-right" x-text="h.last.toLocaleString()"></td>
-                <td class="text-right" :class="cls(h.pnl_pct)"><span x-text="pct(h.pnl_pct)"></span><br><span class="text-[11px]" x-text="won(h.pnl_amt, true)"></span></td>
-                <td class="text-right" x-text="h.weight_pct==null?'-':h.weight_pct.toFixed(1)+'%'"></td>
-                <td class="text-right" x-text="h.stop==null?'-':h.stop.toLocaleString()"></td>
-                <td class="text-right" x-text="h.target==null?'-':h.target.toLocaleString()"></td>
-                <td class="text-right" x-text="h.days + (h.max_hold ? '/' + h.max_hold : '')"></td>
-                <td class="text-xs text-slate-300" x-text="h.reason"></td>
-              </tr>
+      <div x-show="d.run && d.run.status !== 'success'" x-cloak class="text-xs rounded-xl px-3 py-2 bg-amber-900/50 text-amber-200" x-text="runText()"></div>
+      <div x-show="loading" class="muted text-sm">불러오는 중…</div>
+      <div x-show="err" x-cloak class="text-red-400 text-sm" x-text="err"></div>
+      <div x-show="!loading && !d.started" x-cloak class="card p-5 text-sm muted">
+        아직 운용 전입니다. 평일 18:05 첫 정산 후 다음 거래일부터 체결이 시작됩니다.
+      </div>
+
+      <template x-if="d.started">
+        <div class="space-y-4">
+          <!-- 합산 요약 -->
+          <div class="card p-5">
+            <div class="text-xs muted">자회사 <span x-text="d.investors.length"></span>곳 합산 평가금액</div>
+            <div class="text-2xl font-bold mt-1" x-text="won(total.nav)"></div>
+            <div class="text-sm mt-1" :class="cls(total.pnl)">
+              <span x-text="won(total.pnl, true)"></span> (<span x-text="pct(total.pnl / total.cap * 100, 2)"></span>)
+              <span class="muted ml-1">· 오늘 </span><span :class="cls(total.today)" x-text="won(total.today, true)"></span>
+            </div>
+            <div class="flex gap-3 text-[11px] muted mt-3">
+              <span>KOSPI <b :class="cls(d.bench.kospi_pct)" x-text="pct(d.bench.kospi_pct)"></b></span>
+              <span>KOSPI200 ETF <b :class="cls(d.bench.etf_pct)" x-text="pct(d.bench.etf_pct)"></b></span>
+              <span>기준금리 <b x-text="pct(d.bench.rate_pct, 2)"></b></span>
+            </div>
+          </div>
+
+          <!-- 자회사 목록 -->
+          <div class="card">
+            <div class="row px-4 pt-4 pb-2 text-xs muted"><span>자회사 (수익률 순)</span><span>누적 수익률</span></div>
+            <template x-for="(v, k) in d.investors" :key="v.id">
+              <a :href="'#' + v.id" class="row px-4 py-3 border-t border-white/5 active:bg-white/5">
+                <div class="flex items-center gap-3 min-w-0">
+                  <div class="w-6 text-center text-sm muted" x-text="k + 1"></div>
+                  <div class="min-w-0">
+                    <div class="font-medium truncate" x-text="v.name"></div>
+                    <div class="text-[11px] muted truncate">
+                      <span x-text="v.holdings.length + '종목 보유'"></span>
+                      <span x-show="v.graduation === '통과'" class="text-emerald-400"> · 🎓 검증 통과</span>
+                    </div>
+                  </div>
+                </div>
+                <div class="text-right shrink-0">
+                  <div class="font-semibold" :class="cls(v.return_pct)" x-text="pct(v.return_pct, 2)"></div>
+                  <div class="text-[11px]" :class="cls(v.today_amt)" x-text="'오늘 ' + won(v.today_amt, true)"></div>
+                </div>
+              </a>
             </template>
-          </tbody>
-        </table>
+          </div>
+          <p class="text-[11px] muted px-1">모의 장부 기준(실제 계좌 아님) · 수수료·거래세 차감 후 · 매일 18:05 갱신.
+            '🎓 검증 통과' 전 성적은 운일 수 있습니다.</p>
+        </div>
+      </template>
+    </div>
+  </template>
+
+  <!-- ── 상세 화면 ── -->
+  <template x-if="cur">
+    <div class="space-y-4">
+      <div class="row pt-2">
+        <a href="#" class="text-2xl leading-none pr-3">‹</a>
+        <div class="flex-1 font-bold" x-text="cur.name"></div>
+        <span class="text-[11px] rounded-full px-2 py-0.5"
+              :class="cur.graduation==='통과' ? 'bg-emerald-700' : cur.graduation==='미달' ? 'bg-red-900' : 'bg-slate-700'"
+              x-text="cur.graduation==='표본 부족' ? '검증 중' : '🎓 ' + cur.graduation"></span>
       </div>
 
-      <div class="grid gap-4 lg:grid-cols-2">
-        <div class="bg-slate-800 rounded-xl p-4">
-          <h3 class="font-semibold mb-2">🗓 다음 거래일 예약 주문</h3>
-          <div x-show="!cur.next_orders.some(p => p.orders.length || p.status==='parse_fail')" class="text-sm text-slate-400">없음 (조건에 맞는 종목 없음 — 관망)</div>
-          <template x-for="p in cur.next_orders">
-            <div class="text-sm space-y-1">
-              <div x-show="p.status==='parse_fail'" class="text-amber-400">AI 응답 해석 실패 → 매매 없음</div>
-              <template x-for="o in p.orders">
-                <div><span :class="o.side==='buy' ? 'up' : 'down'" x-text="o.side==='buy' ? '매수' : '매도'"></span>
-                  <b x-text="o.name"></b> <span x-text="o.qty.toLocaleString() + '주'"></span>
-                  <span class="text-xs text-slate-400" x-text="'— ' + (o.reason || '')"></span></div>
-              </template>
-              <div x-show="p.note" class="text-xs text-slate-400" x-text="'메모: ' + p.note"></div>
+      <div class="card p-5">
+        <div class="text-xs muted" x-text="cur.style.holding + ' · ' + cur.style.trading"></div>
+        <div class="text-2xl font-bold mt-1" x-text="won(cur.nav)"></div>
+        <div class="text-sm" :class="cls(cur.cum_amt)">
+          <span x-text="won(cur.cum_amt, true)"></span> (<span x-text="pct(cur.return_pct, 2)"></span>)
+        </div>
+        <div class="grid grid-cols-3 gap-2 mt-4 text-center">
+          <div class="bg-white/5 rounded-xl py-2"><div class="text-[11px] muted">오늘</div><div class="text-sm" :class="cls(cur.today_amt)" x-text="won(cur.today_amt, true)"></div></div>
+          <div class="bg-white/5 rounded-xl py-2"><div class="text-[11px] muted">이번 주</div><div class="text-sm" :class="cls(cur.week_amt)" x-text="won(cur.week_amt, true)"></div></div>
+          <div class="bg-white/5 rounded-xl py-2"><div class="text-[11px] muted">이번 달</div><div class="text-sm" :class="cls(cur.month_amt)" x-text="won(cur.month_amt, true)"></div></div>
+        </div>
+        <div class="mt-4 h-40"><canvas id="chart"></canvas></div>
+      </div>
+
+      <div class="card">
+        <div class="flex px-2 border-b border-white/5">
+          <template x-for="t in ['보유','거래','주문','성적']"><button class="tab" :class="tab===t && 'on'" @click="tab=t" x-text="t"></button></template>
+        </div>
+
+        <!-- 보유 -->
+        <div x-show="tab==='보유'">
+          <div class="row px-4 py-3 text-xs muted"><span>현금 <span x-text="won(cur.cash)"></span></span><span x-text="cur.holdings.length + '종목'"></span></div>
+          <div x-show="!cur.holdings.length" class="px-4 pb-5 text-sm muted">보유 종목 없음</div>
+          <template x-for="h in cur.holdings" :key="h.code">
+            <div class="border-t border-white/5" x-data="{open:false}">
+              <button class="row w-full text-left px-4 py-3" @click="open=!open">
+                <div class="min-w-0">
+                  <div class="font-medium truncate" x-text="h.name"></div>
+                  <div class="text-[11px] muted" x-text="h.qty.toLocaleString() + '주 · 평단 ' + h.avg.toLocaleString()"></div>
+                </div>
+                <div class="text-right">
+                  <div class="text-sm" x-text="won(h.value)"></div>
+                  <div class="text-[12px]" :class="cls(h.pnl_pct)" x-text="won(h.pnl_amt, true) + ' (' + pct(h.pnl_pct) + ')'"></div>
+                </div>
+              </button>
+              <div x-show="open" x-cloak class="px-4 pb-3 text-xs space-y-1">
+                <div class="grid grid-cols-3 gap-2 text-center">
+                  <div class="bg-white/5 rounded-lg py-1.5"><div class="muted">현재가</div><div x-text="h.last.toLocaleString()"></div></div>
+                  <div class="bg-white/5 rounded-lg py-1.5"><div class="muted">손절선</div><div class="down" x-text="h.stop ? h.stop.toLocaleString() : '-'"></div></div>
+                  <div class="bg-white/5 rounded-lg py-1.5"><div class="muted">익절선</div><div class="up" x-text="h.target ? h.target.toLocaleString() : '-'"></div></div>
+                </div>
+                <div class="muted" x-text="'보유 ' + h.days + '일' + (h.max_hold ? ' / 최대 ' + h.max_hold + '일' : '') + ' · 편입 ' + (h.entry_date || '')"></div>
+                <div class="text-slate-300" x-text="h.reason"></div>
+              </div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 거래 -->
+        <div x-show="tab==='거래'">
+          <div x-show="!cur.trades.length" class="px-4 py-5 text-sm muted">아직 체결 없음</div>
+          <template x-for="(t, n) in cur.trades" :key="n">
+            <div class="px-4 py-3 border-t border-white/5 first:border-t-0">
+              <div class="row">
+                <div class="min-w-0">
+                  <div class="text-[11px] muted" x-text="t.date"></div>
+                  <div class="text-sm"><span :class="t.side==='buy' ? 'up' : 'down'" x-text="t.side==='buy' ? '매수' : '매도'"></span>
+                    <b x-text="t.name"></b> <span class="muted" x-text="t.qty.toLocaleString() + '주 @' + t.price.toLocaleString()"></span></div>
+                </div>
+                <div class="text-sm text-right shrink-0" :class="cls(t.pnl)" x-text="t.pnl==null ? '' : won(t.pnl, true)"></div>
+              </div>
+              <div class="text-[11px] muted mt-0.5 line-clamp-2" x-text="t.reason"></div>
+            </div>
+          </template>
+        </div>
+
+        <!-- 주문 -->
+        <div x-show="tab==='주문'" class="px-4 py-3 space-y-3">
+          <div class="text-xs muted">다음 거래일 시가 주문 (장 마감 후 미리 기록됨)</div>
+          <template x-if="!nextOrders.length"><div class="text-sm muted">예약 주문 없음 — 관망</div></template>
+          <template x-for="(o, n) in nextOrders" :key="n">
+            <div class="row text-sm">
+              <div class="min-w-0"><span :class="o.side==='buy' ? 'up' : 'down'" x-text="o.side==='buy' ? '매수' : '매도'"></span> <b x-text="o.name"></b>
+                <div class="text-[11px] muted line-clamp-2" x-text="o.reason"></div></div>
+              <div class="muted shrink-0" x-text="o.qty.toLocaleString() + '주'"></div>
             </div>
           </template>
           <template x-if="cur.committee">
-            <div class="mt-3 border-t border-slate-700 pt-2 text-xs space-y-1">
-              <div class="font-semibold text-slate-300">🏛 하우스 판단 (<span x-text="cur.committee.date"></span> 주문분)</div>
-              <div class="text-slate-400" x-show="cur.committee.extra" x-text="cur.committee.extra"></div>
-              <div x-show="cur.committee.view" x-text="'시장 판단: ' + cur.committee.view"></div>
+            <div class="bg-white/5 rounded-xl p-3 text-xs space-y-1">
+              <div class="font-semibold">🏛 판단 근거 <span class="muted" x-text="'(' + cur.committee.date + ' 주문분)'"></span></div>
+              <div x-show="cur.committee.view" x-text="cur.committee.view"></div>
               <div x-show="cur.committee.approve.length">승인: <b x-text="cur.committee.approve.join(', ')"></b></div>
-              <template x-for="r in cur.committee.reject"><div class="text-slate-400">거절 · <span x-text="r.name"></span> — <span x-text="r.reason"></span></div></template>
+              <template x-for="r in cur.committee.reject.slice(0, 5)"><div class="muted">거절 · <span x-text="r.name"></span> — <span x-text="r.reason"></span></div></template>
               <template x-for="r in cur.committee.exit"><div class="text-amber-300">근거 훼손 청산 · <span x-text="r.name"></span> — <span x-text="r.reason"></span></div></template>
+              <div class="muted" x-show="cur.committee.extra" x-text="cur.committee.extra"></div>
             </div>
           </template>
         </div>
 
-        <div class="bg-slate-800 rounded-xl p-4 text-sm space-y-1">
-          <h3 class="font-semibold mb-2">🔍 실행력 · 목표 · 졸업 판정</h3>
-          <div>청산 <b x-text="cur.exec.closed"></b>건 · 승률 <b x-text="cur.exec.win_rate==null?'N/A':cur.exec.win_rate.toFixed(0)+'%'"></b>
-               · 손익비 <b x-text="cur.exec.payoff==null?'N/A':cur.exec.payoff.toFixed(2)"></b>
-               · 평균 보유 <b x-text="cur.exec.avg_hold==null?'N/A':cur.exec.avg_hold.toFixed(1)+'일'"></b></div>
-          <div>청산 사유: 손절 <b x-text="cur.exec.stops"></b><span class="text-xs text-slate-400" x-show="cur.exec.stop_gap_avg!=null" x-text="' (손절선 대비 평균 ' + pct(cur.exec.stop_gap_avg, 2) + ' 체결)'"></span>
-               · 익절 <b x-text="cur.exec.targets"></b> · 기간만료 <b x-text="cur.exec.time_exits"></b>
-               · 규칙청산 <b x-text="cur.exec.rule_exits"></b> · 리밸런싱 <b x-text="cur.exec.rebal_exits"></b></div>
-          <div>평균 수익 <span class="up" x-text="cur.exec.avg_win==null?'-':won(cur.exec.avg_win, true)"></span> · 평균 손실 <span class="down" x-text="cur.exec.avg_loss==null?'-':won(cur.exec.avg_loss, true)"></span></div>
-          <div>누적 비용(수수료+세금) <b x-text="won(cur.exec.costs)"></b> · 회전율 <b x-text="(cur.exec.traded / d.capital).toFixed(1) + '배'"></b></div>
-          <div class="pt-2">목표 도달:
-            <template x-for="m in cur.milestones"><span class="mr-2">+<span x-text="m.pct"></span>% <b x-text="m.days ? m.days + '거래일(' + m.date + ')' : '미도달'"></b></span></template>
+        <!-- 성적 -->
+        <div x-show="tab==='성적'" class="px-4 py-3 space-y-3">
+          <div class="grid grid-cols-2 gap-2 text-center">
+            <template x-for="m in metrics()">
+              <div class="bg-white/5 rounded-xl py-2.5"><div class="text-[11px] muted" x-text="m[0]"></div><div class="font-semibold" :class="m[2] || ''" x-text="m[1]"></div></div>
+            </template>
           </div>
-          <div class="pt-2">🎓 <b x-text="cur.graduation"></b> <span class="text-xs text-slate-400" x-text="cur.graduation_why.join('; ')"></span></div>
-          <div class="text-[11px] text-slate-500">졸업 기준(시작 시 고정): 스윙형 청산 <span x-text="d.graduation_rule.min_closed_trades"></span>건+ / 월간형 <span x-text="d.graduation_rule.min_months_monthly"></span>개월+,
-            무작위 대조군 <span x-text="d.graduation_rule.beat_twins_share"></span>% 이상 앞섬, 최대낙폭 <span x-text="d.graduation_rule.max_mdd_pct"></span>% 이내, KOSPI·기준금리 초과</div>
+          <div class="text-xs">
+            <div class="row"><span class="muted">이번 달 목표 (<span x-text="cur.monthly_target_pct"></span>%)</span><span :class="cls(cur.month_pct)" x-text="pct(cur.month_pct)"></span></div>
+            <div class="h-1.5 rounded bg-white/10 mt-1 overflow-hidden"><div class="h-full rounded" :class="cur.month_pct >= cur.monthly_target_pct ? 'bg-emerald-500' : 'bg-amber-500'"
+                 :style="`width:${Math.max(0, Math.min(100, cur.month_pct / cur.monthly_target_pct * 100))}%`"></div></div>
+          </div>
+          <div class="bg-white/5 rounded-xl p-3 text-xs space-y-1">
+            <div class="font-semibold">🎓 검증 판정: <span x-text="cur.graduation"></span></div>
+            <div class="muted" x-text="cur.graduation_why.join(' · ') || '기준 충족'"></div>
+            <div class="muted">기준: 청산 <span x-text="d.graduation_rule.min_closed_trades"></span>건(월간형 <span x-text="d.graduation_rule.min_months_monthly"></span>개월) 이상 · 무작위 대조군 <span x-text="d.graduation_rule.beat_twins_share"></span>% 이상 우위 · 최대낙폭 <span x-text="d.graduation_rule.max_mdd_pct"></span>% 이내 · KOSPI·기준금리 초과</div>
+          </div>
         </div>
       </div>
-
-      <div class="bg-slate-800 rounded-xl p-4 overflow-x-auto">
-        <h3 class="font-semibold mb-2">📒 매매 기록 <span class="text-xs text-slate-400">(최근 100건 · 시가 체결 · 손절/익절은 정해진 가격선에서 자동 집행)</span></h3>
-        <div x-show="!cur.trades.length" class="text-sm text-slate-400">아직 체결 없음</div>
-        <table x-show="cur.trades.length" class="w-full text-sm">
-          <thead><tr class="text-left"><th>날짜</th><th>구분</th><th>종목</th><th class="text-right">수량</th><th class="text-right">체결가</th><th class="text-right">기준선</th><th class="text-right">실현손익</th><th class="text-right">보유</th><th>사유</th></tr></thead>
-          <tbody>
-            <template x-for="(t, n) in cur.trades" :key="n">
-              <tr class="border-t border-slate-700">
-                <td class="whitespace-nowrap" x-text="t.date"></td>
-                <td :class="t.side==='buy' ? 'up' : 'down'" x-text="t.side==='buy' ? '매수' : '매도'"></td>
-                <td x-text="t.name"></td>
-                <td class="text-right" x-text="t.qty.toLocaleString()"></td>
-                <td class="text-right" x-text="t.price.toLocaleString()"></td>
-                <td class="text-right" x-text="t.side==='sell' && t.ref_price ? t.ref_price.toLocaleString() : ''"></td>
-                <td class="text-right" :class="cls(t.pnl)" x-text="t.pnl==null ? '' : won(t.pnl, true)"></td>
-                <td class="text-right" x-text="t.hold_days==null ? '' : t.hold_days + '일'"></td>
-                <td class="text-xs text-slate-300" x-text="t.reason"></td>
-              </tr>
-            </template>
-          </tbody>
-        </table>
-      </div>
-    </section>
+    </div>
   </template>
-
-  <p class="text-[11px] text-slate-500">모든 금액·수익률은 가상 투자자의 모의 장부 기준(실제 계좌·실주문 아님)이며, 매일 장 마감 후(평일 18:05) 갱신됩니다.
-    짧은 기간의 성적은 운일 수 있으니 '졸업' 판정 전에는 따라 하기 판단 근거로 삼지 마세요.</p>
 </div>
 
 <script>
-function league() {
+function app() {
   return {
-    d: {}, sel: null, loading: true, err: '', chart: null,
+    d: {}, sel: null, tab: '보유', loading: true, err: '', chart: null,
     get cur() { return (this.d.investors || []).find(v => v.id === this.sel) || null; },
+    get total() {
+      const v = this.d.investors || [], cap = (this.d.capital || 0) * v.length;
+      return { cap: cap || 1, nav: v.reduce((a, x) => a + x.nav, 0), pnl: v.reduce((a, x) => a + x.cum_amt, 0),
+               today: v.reduce((a, x) => a + x.today_amt, 0) };
+    },
+    get nextOrders() {
+      return (this.cur?.next_orders || []).flatMap(p => p.orders);
+    },
     async load() {
       try {
         const r = await fetch('/api/league', { credentials: 'same-origin' });
         if (!r.ok) throw new Error('불러오기 실패 (' + r.status + ')');
         this.d = await r.json();
-        if (this.d.started && this.d.investors.length) this.pick(this.d.investors[0].id);
       } catch (e) { this.err = e.message; }
       this.loading = false;
+      this.route();
     },
-    runText() {
-      const r = this.d.run; if (!r) return '';
-      const ok = { success: '✅ 정상 갱신', fail: '⚠️ 갱신 실패', skipped: '⏸ 건너뜀', empty: '⚪ 처리 없음' }[r.status] || r.status;
-      let t = `마지막 정산 ${r.date} ${r.time || ''} · ${ok}`;
-      if (r.status === 'fail') t += ` — ${r.detail || ''} (같은 날 19:20·21:20에 자동 재시도합니다)`;
-      return t;
+    route() {
+      this.sel = location.hash.slice(1) || null; this.tab = '보유';
+      window.scrollTo(0, 0);
+      if (this.sel) this.$nextTick(() => setTimeout(() => this.draw(), 30));
     },
-    pick(id, scroll = false) {
-      this.sel = id;
-      this.$nextTick(() => { this.draw(); if (scroll) document.getElementById('detail')?.scrollIntoView({ behavior: 'smooth' }); });
+    metrics() {
+      const v = this.cur, e = v.exec, n = (x, f) => x == null ? '-' : f(x);
+      const edge = v.rule_return_pct == null ? null : v.return_pct - v.rule_return_pct;
+      return [
+        ['승률', n(e.win_rate, x => x.toFixed(0) + '%')],
+        ['손익비', n(e.payoff, x => x.toFixed(2))],
+        ['청산', e.closed + '건'],
+        ['평균 보유', n(e.avg_hold, x => x.toFixed(1) + '일')],
+        ['손절 / 익절', e.stops + ' / ' + e.targets],
+        ['최대낙폭', this.pct(v.mdd_pct), 'down'],
+        ['무작위 대조군 대비', n(v.twin_beat_pct, x => x.toFixed(0) + '% 앞섬')],
+        ['규칙만 대비', n(edge, x => this.pct(x, 2) + 'p'), this.cls(edge)],
+        ['실현손익', this.won(v.realized, true), this.cls(v.realized)],
+        ['누적 비용', this.won(e.costs)],
+      ];
     },
     draw() {
-      const v = this.cur; const el = document.getElementById('retChart');
-      if (!v || !el) return;
+      const v = this.cur, el = document.getElementById('chart');
+      if (!v || !el || !window.Chart) return;
       if (this.chart) this.chart.destroy();
       this.chart = new Chart(el, {
         type: 'line',
         data: { labels: v.chart.dates, datasets: [
-          { label: v.name, data: v.chart.ret, borderColor: '#f87171', borderWidth: 2, pointRadius: 0, tension: .2 },
-          { label: '무작위 대조군 중앙값', data: v.chart.twin_median, borderColor: '#94a3b8', borderDash: [4, 4], borderWidth: 1.5, pointRadius: 0 },
-          { label: 'KOSPI', data: v.chart.kospi, borderColor: '#60a5fa', borderWidth: 1.5, pointRadius: 0 },
-          { label: '규칙만(하우스 판단 없음)', data: v.chart.rule, borderColor: '#fbbf24', borderDash: [2, 3], borderWidth: 1.5, pointRadius: 0 },
+          { label: v.name, data: v.chart.ret, borderColor: '#f2555a', borderWidth: 2, pointRadius: 0, tension: .25 },
+          { label: 'KOSPI', data: v.chart.kospi, borderColor: '#4a8cff', borderWidth: 1.2, pointRadius: 0 },
+          { label: '무작위 대조군', data: v.chart.twin_median, borderColor: '#8b95a7', borderDash: [3, 3], borderWidth: 1, pointRadius: 0 },
         ]},
         options: { maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
-          plugins: { legend: { labels: { color: '#cbd5e1', boxWidth: 12 } },
+          plugins: { legend: { labels: { color: '#8b95a7', boxWidth: 10, font: { size: 10 } } },
                      tooltip: { callbacks: { label: c => c.dataset.label + ' ' + (c.raw == null ? '-' : c.raw.toFixed(2) + '%') } } },
-          scales: { x: { ticks: { color: '#64748b', maxTicksLimit: 8 }, grid: { color: '#1e293b' } },
-                    y: { ticks: { color: '#64748b', callback: x => x + '%' }, grid: { color: '#1e293b' } } } }
+          scales: { x: { display: false }, y: { ticks: { color: '#64748b', font: { size: 10 }, callback: x => x + '%' }, grid: { color: '#1b2436' } } } }
       });
     },
-    rules(v) {
-      const s = v.style, r = [];
-      if (s.stop_pct) r.push('손절 -' + s.stop_pct + '%');
-      if (s.target_pct) r.push('익절 +' + s.target_pct + '%');
-      if (s.trail_pct) r.push('고점 대비 -' + s.trail_pct + '% 트레일링');
-      if (s.max_hold) r.push('최대 ' + s.max_hold + '거래일');
-      if (s.mode === 'monthly') r.push('매월 초 리밸런싱');
-      if (s.mode === 'target') r.push('AI가 매일 목표 비중 결정');
-      r.push('최대 ' + s.max_pos + '종목 × ' + s.weight_pct + '%');
-      return '규칙: ' + r.join(' · ');
+    runText() {
+      const r = this.d.run; if (!r) return '';
+      return `⚠️ ${r.date} 정산이 정상 완료되지 않았습니다 — ${r.detail || r.status} (19:20·21:20 자동 재시도)`;
     },
-    pct(x, nd = 1) { return x == null ? 'N/A' : (x > 0 ? '+' : '') + x.toFixed(nd) + '%'; },
+    pct(x, nd = 1) { return x == null ? '-' : (x > 0 ? '+' : '') + x.toFixed(nd) + '%'; },
     won(x, sign = false) {
       if (x == null) return '-';
       const s = sign ? (x > 0 ? '+' : x < 0 ? '-' : '') : (x < 0 ? '-' : ''); const a = Math.abs(x);
       return s + (a >= 10000 ? (a / 10000).toLocaleString(undefined, { maximumFractionDigits: 1 }) + '만원' : Math.round(a).toLocaleString() + '원');
     },
-    cls(x) { return x == null || x === 0 ? 'flat' : x > 0 ? 'up' : 'down'; },
+    cls(x) { return x == null || Math.abs(x) < 1e-9 ? 'flat' : x > 0 ? 'up' : 'down'; },
   };
 }
 if ('serviceWorker' in navigator) {

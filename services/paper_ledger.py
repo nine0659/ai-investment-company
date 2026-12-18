@@ -88,10 +88,12 @@ def _buy(state: dict, code: str, qty: int, raw_px: float, day: str, meta: dict |
         pos["avg"] = total / pos["qty"]
     else:
         stop_pct, target_pct = meta.get("stop_pct"), meta.get("target_pct")
+        # 절대가격(stop_price/target_price)이 오면 그대로 — 모회사 추천의 손절가·목표가를 그대로 따를 때
+        stop = meta.get("stop_price") or (raw_px * (1 - stop_pct / 100) if stop_pct else None)
+        target = meta.get("target_price") or (raw_px * (1 + target_pct / 100) if target_pct else None)
         state["positions"][code] = {
             "qty": qty, "avg": (gross + fee) / qty, "last": raw_px, "entry_date": day, "days": 0,
-            "stop": raw_px * (1 - stop_pct / 100) if stop_pct else None,
-            "target": raw_px * (1 + target_pct / 100) if target_pct else None,
+            "stop": stop, "target": target,
             "trail": meta.get("trail_pct"), "peak": raw_px, "max_hold": meta.get("max_hold"),
             "reason": str(meta.get("reason", ""))[:120],
         }

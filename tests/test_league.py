@@ -266,7 +266,7 @@ def test_full_week(league_db):
 
 def test_dividend_strategy_removed():
     from services.league.strategies import BY_ID
-    assert "dividend" not in BY_ID and len(BY_ID) == 7
+    assert "dividend" not in BY_ID and len(BY_ID) == 8          # 7명 + 모회사 추천 추종(2026-12-18)
 
 
 def test_league_web_requires_password(monkeypatch):
@@ -424,3 +424,33 @@ def test_fetch_indicators_cuts_bars_after_day(monkeypatch):
     ind, stale = M.fetch_indicators({"005930": "KOSPI", "000660": "KOSPI"}, "2026-12-17")
     assert stale == [] and ind["005930"]["date"] == "2026-12-17"
     assert ind["005930"]["close"] == 100.0 + list(idx.strftime("%Y-%m-%d")).index("2026-12-17")
+
+
+def test_parent_follower_buys_parent_recommendations_at_open(league_db):
+    """모회사 추천(장전 발행)을 그날 시가에, 모회사가 제시한 손절가·목표가 그대로 따른다. 쌍둥이는 같은 수 무작위."""
+    E = league_db
+    from db.database import get_conn
+    with get_conn() as conn:
+        conn.execute(text("DELETE FROM stock_recommendations WHERE date=:d"), {"d": DAYS[1]})
+        conn.execute(text("INSERT INTO stock_recommendations (date, code, name, entry_price, stop_price, target_price, rationale) "
+                          "VALUES (:d, :c, 'A', 10000, 9000, 12000, '모회사 근거'), "
+                          "(:d, :c2, 'B', 10000, 10500, 13000, '시가가 손절가 아래라 따르지 않음')"),
+                     {"d": DAYS[1], "c": CODES[3], "c2": CODES[4]})
+    try:
+        E.run_daily(DAYS[0], fetcher=_fetcher({}), llm=_fake_llm)
+        CALLS.clear()
+        E.run_daily(DAYS[1], fetcher=_fetcher({}), llm=_fake_llm)
+        with get_conn() as conn:
+            pos = json.loads(conn.execute(text("SELECT positions_json FROM ai_inv_nav WHERE date=:d AND portfolio='parent'"),
+                                          {"d": DAYS[1]}).scalar())
+            twin = json.loads(conn.execute(text("SELECT positions_json FROM ai_inv_nav WHERE date=:d AND portfolio='parent~r00'"),
+                                           {"d": DAYS[1]}).scalar())
+        assert list(pos) == [CODES[3]]
+        assert pos[CODES[3]]["stop"] == 9000 and pos[CODES[3]]["target"] == 12000
+        assert "모회사 추천" in pos[CODES[3]]["reason"]
+        assert len(twin) == 1
+        assert any("모회사 추천" in u for _, u in CALLS)      # 다른 자회사들도 모회사 판단을 받는다
+        assert any("모회사(투자자문 에이전트) 일일 리서치 패키지" in u for _, u in CALLS)
+    finally:
+        with get_conn() as conn:
+            conn.execute(text("DELETE FROM stock_recommendations WHERE date=:d"), {"d": DAYS[1]})

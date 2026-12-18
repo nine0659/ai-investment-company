@@ -136,6 +136,9 @@ STRATEGIES: list[Strategy] = [
              8, 12, 15, None, None, None, 1.5, sel_growth, exit_growth),
     Strategy("theme", "테마·이슈 스윙(AI 해석)", "스윙(며칠~3주)", "테마·이슈", "공시·수급 모멘텀", "slot",
              5, 19, 7, 15, None, 15, 2.0, sel_theme, None, uses_llm=True),
+    Strategy("parent", "모회사 추천 추종", "모회사 추천 기간(최대 45거래일)", "모회사(투자자문 에이전트) 추천",
+             "추천 그대로 — 목표가·손절가 준수", "parent",
+             10, 10, None, None, None, 45, 1.5, None, None),
     Strategy("ai", "AI 종합 재량", "자유(매일 판단)", "종합(가치·성장·기술적)", "재량", "target",
              10, 20, 10, None, None, None, 1.5, None, None, uses_llm=True),
 ]
