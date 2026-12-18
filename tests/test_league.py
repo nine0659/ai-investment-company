@@ -454,3 +454,28 @@ def test_parent_follower_buys_parent_recommendations_at_open(league_db):
     finally:
         with get_conn() as conn:
             conn.execute(text("DELETE FROM stock_recommendations WHERE date=:d"), {"d": DAYS[1]})
+
+
+def test_snapshot_survives_old_config_and_uses_one_query(league_db, monkeypatch):
+    """2026-12-18 사고: v1 설정(모회사 추종 없음)이 남은 상태에서 화면이 '불러오는 중'에 멈춤 — 깨지지 않아야 한다."""
+    E = league_db
+    from db.database import get_conn
+    from services.league import report as R
+    with get_conn() as conn:
+        conn.execute(text("INSERT INTO system_settings (key, value) VALUES (:k, :v)"),
+                     {"k": E.CONFIG_KEY, "v": json.dumps({"start_date": DAYS[0], "capital": 10_000_000, "strategies": {}})})
+        conn.execute(text("INSERT INTO ai_inv_nav (date, portfolio, nav, cash) VALUES (:d, 'pullback', 1, 1)"), {"d": DAYS[0]})
+    snap = R.snapshot()
+    assert snap["started"] is False and snap.get("restarting") is True
+    with get_conn() as conn:
+        conn.execute(text("DELETE FROM system_settings WHERE key=:k"), {"k": E.CONFIG_KEY})
+        conn.execute(text("DELETE FROM ai_inv_nav"))
+    E.run_daily(DAYS[0], fetcher=_fetcher({}), llm=_fake_llm)
+    E.run_daily(DAYS[1], fetcher=_fetcher({}), llm=_fake_llm)
+    per_pf = []
+    real = R.series
+    monkeypatch.setattr(R, "series", lambda pf, until=None: (per_pf.append(R._SERIES_CACHE is None), real(pf, until))[1])
+    snap = R.snapshot()
+    assert snap["started"] and len(snap["investors"]) == 8
+    assert per_pf and not any(per_pf)              # 화면 조회 중에는 전부 일괄 캐시에서 읽는다(포트폴리오별 쿼리 없음)
+    assert R._SERIES_CACHE is None

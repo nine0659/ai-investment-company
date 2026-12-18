@@ -19,7 +19,21 @@ def _conn():
     return get_conn()
 
 
+_SERIES_CACHE: dict | None = None   # 화면용 일괄 조회 캐시 {portfolio: [(date, nav)]} — 포트폴리오별 쿼리 수백 번 방지
+
+
+def _load_all_series(until: str | None) -> dict:
+    q = "SELECT portfolio, date, nav FROM ai_inv_nav" + (" WHERE date <= :u" if until else "") + " ORDER BY date"
+    out: dict[str, list] = {}
+    with _conn() as conn:
+        for pf, d, n in conn.execute(text(q), {"u": until}).fetchall():
+            out.setdefault(pf, []).append((d, float(n)))
+    return out
+
+
 def series(pf: str, until: str | None = None) -> list[tuple[str, float]]:
+    if _SERIES_CACHE is not None:
+        return [(d, n) for d, n in _SERIES_CACHE.get(pf, []) if until is None or d <= until]
     q = "SELECT date, nav FROM ai_inv_nav WHERE portfolio=:p" + (" AND date <= :u" if until else "") + " ORDER BY date"
     with _conn() as conn:
         return [(d, float(n)) for d, n in conn.execute(text(q), {"p": pf, "u": until}).fetchall()]
@@ -97,10 +111,12 @@ def execution_stats(pf: str, until: str | None = None) -> dict:
 
 def investor_summary(sid: str, cfg: dict, day: str, bench: list) -> dict | None:
     cap = float(cfg["capital"])
+    sc = (cfg.get("strategies") or {}).get(sid)
+    if not sc:                      # 이 리그 설정에 없는 투자자(버전 전환 직후 등) — 화면 전체가 깨지지 않게 건너뛴다
+        return None
     s = series(sid, day)
     if not s:
         return None
-    sc = cfg["strategies"][sid]
     rf = next((r for _, _, r in reversed(bench) if r is not None), cfg.get("base_rate")) or 0.0
     navs = [n for _, n in s]
     st = stats(navs, cap, rf)
@@ -348,11 +364,22 @@ def last_run() -> dict | None:
 
 def snapshot(day: str | None = None) -> dict:
     """리그 현황 전체(JSON). 숫자는 전부 코드 계산값, 금액은 모의 장부 기준·비용 차감 후."""
-    from services.league.engine import load_config
+    global _SERIES_CACHE
+    from services.league.engine import LEAGUE_VERSION, load_config
     cfg = load_config()
+    if cfg and cfg.get("version") != LEAGUE_VERSION:
+        return {"started": False, "run": last_run(), "restarting": True}
     day = day or _latest_day()
     if not cfg or not day:
         return {"started": False, "run": last_run()}
+    _SERIES_CACHE = _load_all_series(day)
+    try:
+        return _snapshot(cfg, day)
+    finally:
+        _SERIES_CACHE = None
+
+
+def _snapshot(cfg: dict, day: str) -> dict:
     cfg, bench = _load(day)
     kospi, rate, etf_pct = _bench_pcts(cfg, bench, day)
     with _conn() as conn:
