@@ -1,5 +1,5 @@
 """
-agents/league_agents.py — 가상 투자자 리그의 LLM 투자자 2명 (2026-12-17)
+agents/league_agents.py — AI 투자운영사의 LLM 투자자 2명 (2026-12-17)
 
 - 테마·이슈 투자자(theme): 코드가 만든 후보(최근 호재 공시·거래량 급증 종목) 중 테마 지속성이 있는 종목을 고른다.
 - AI 종합 재량 투자자(ai): 코드가 계산한 지표 표를 보고 목표 포트폴리오(비중·손절폭)를 정한다.
@@ -80,7 +80,7 @@ def _house(ctx) -> str:
         from services.league.house import context
         out = context(ctx["day"], ctx.get("ind"))
     except Exception as e:
-        logger.warning("[리그·LLM] 하우스 컨텍스트 실패: %s", e)
+        logger.warning("[투자운영사·LLM] 하우스 컨텍스트 실패: %s", e)
     pkg = ctx.get("parent")
     if pkg and pkg.get("text"):
         out = pkg["text"] + "\n\n" + out
@@ -97,7 +97,8 @@ def _charter() -> str:
 
 _HEADER = ("코드 | 종목명 | 업종 | 종가 | 시총(억) | PER | PBR | 예상EPS증가% | 20일선대비% | 60일선대비% | RSI14 | "
            "거래량배수 | 5일% | 1개월% | 3개월% | 배당수익률% | 모회사 판단·하우스 신호·최근 공시")
-_RULE = "주어진 데이터에 없는 수치를 만들지 마십시오. 표에 없는 종목코드는 무효 처리됩니다."
+_RULE = ("주어진 데이터에 없는 수치를 만들지 마십시오. 표에 없는 종목코드는 무효 처리됩니다. "
+         "회사의 사업 내용·제품·업종을 표의 '업종' 칸이나 주어진 자료에 없는 것으로 지어내지 마십시오(모르면 쓰지 않는다).")
 
 
 def _call(llm, system: str, user: str):
@@ -106,7 +107,7 @@ def _call(llm, system: str, user: str):
     try:
         return llm(system, user, max_tokens=1500)
     except Exception as e:
-        logger.warning("[리그·LLM] 호출 실패: %s", e)
+        logger.warning("[투자운영사·LLM] 호출 실패: %s", e)
         return ""
 
 

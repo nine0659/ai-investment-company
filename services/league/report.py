@@ -1,5 +1,5 @@
 """
-services/league/report.py — 가상 투자자 리그 성적표 (전부 코드 계산, LLM 없음, 2026-12-17)
+services/league/report.py — AI 투자운영사 성적표 (전부 코드 계산, LLM 없음, 2026-12-17)
 
 수익률 라벨 규칙(CLAUDE.md): 모든 금액·수익률은 "가상 투자자의 모의 장부 기준, 비용 차감 후"다.
 """
@@ -155,11 +155,13 @@ def _last_positions(pf: str, day: str) -> str | None:
                                  "ORDER BY date DESC LIMIT 1"), {"p": pf, "d": day}).scalar()
 
 
-def graduation(inv: dict, cfg: dict, kospi_pct, rate_pct) -> tuple[str, list[str]]:
-    """(판정, 근거). 판정: 표본 부족 | 통과 | 미달."""
+def graduation(inv: dict, cfg: dict, kospi_pct, rate_pct, etf: dict | None = None) -> tuple[str, list[str]]:
+    """(판정, 근거). 판정: 표본 부족 | 통과 | 미달. etf = KOSPI200 ETF 단순보유 stats."""
     g = cfg["graduation"]
     why = []
     monthly = inv["sc"]["mode"] == "monthly"
+    if g.get("min_months_all") and inv["days"] < g["min_months_all"] * 21:
+        return "표본 부족", [f"운용 {inv['days']}거래일 < 최소 {g['min_months_all']}개월"]
     if monthly and inv["days"] < g["min_months_monthly"] * 21:
         return "표본 부족", [f"운용 {inv['days']}거래일 < {g['min_months_monthly']}개월"]
     if not monthly and inv["ex"]["closed"] < g["min_closed_trades"]:
@@ -179,7 +181,17 @@ def graduation(inv: dict, cfg: dict, kospi_pct, rate_pct) -> tuple[str, list[str
         if rate_pct is None or r <= rate_pct:
             ok = False
             why.append("기준금리 누적 미달")
+    if g.get("beat_etf") and (not etf or r <= etf.get("return_pct", float("inf"))):
+        ok = False
+        why.append("KOSPI200 ETF 단순보유 미달")
+    if g.get("mdd_not_worse_than_etf") and etf and inv["stats"]["mdd_pct"] < etf.get("mdd_pct", 0):
+        ok = False
+        why.append(f"최대낙폭이 ETF({etf['mdd_pct']:.1f}%)보다 큼")
     return ("통과" if ok else "미달"), why
+
+
+def _etf_stats(cfg: dict, day: str) -> dict:
+    return stats([n for _, n in series("etf", day)], float(cfg["capital"]))
 
 
 def _won(v: float) -> str:
@@ -236,14 +248,14 @@ def perf_line(sid: str) -> str:
 def daily_report(day: str) -> str:
     cfg, bench = _load(day)
     if not cfg:
-        return "가상 투자자 리그가 아직 시작되지 않았습니다."
+        return "AI 투자운영사가 아직 시작되지 않았습니다."
     kospi, rate, etf_pct = _bench_pcts(cfg, bench, day)
     invs = [i for i in (investor_summary(s.id, cfg, day, bench) for s in STRATEGIES) if i]
     if not invs:
-        return f"가상 투자자 리그 {cfg['start_date']} 시작 — 첫 체결은 다음 거래일입니다."
+        return f"AI 투자운영사 {cfg['start_date']} 시작 — 첫 체결은 다음 거래일입니다."
     invs.sort(key=lambda i: -i["stats"]["return_pct"])
     days = invs[0]["days"]
-    L = [f"🏁 가상 투자자 리그 {day} ({days}거래일째, 각 1,000만원 모의장부·비용 차감 후)",
+    L = [f"🏢 AI 투자운영사 {day} ({days}거래일째, 각 1,000만원 모의장부·비용 차감 후)",
          f"비교: KOSPI {_pct(kospi)} · KOSPI200 ETF {_pct(etf_pct)} · 기준금리 누적 {_pct(rate, 2)}", ""]
     for k, i in enumerate(invs, 1):
         tw = "" if i["twin_beat_pct"] is None else f" · 무작위 {i['twin_beat_pct']:.0f}% 앞섬"
@@ -299,7 +311,7 @@ def weekly_detail(day, cfg, bench, invs, kospi, rate) -> str:
     L = ["🔍 주간 실행력·졸업 판정 (금요일)"]
     for i in invs:
         ex, sc = i["ex"], i["sc"]
-        verdict, why = graduation(i, cfg, kospi, rate)
+        verdict, why = graduation(i, cfg, kospi, rate, _etf_stats(cfg, day))
         L.append(f"■ {i['name']} — {sc['holding']} · {sc['selection']} · {sc['trading']}")
         rules = []
         if sc.get("stop_pct"):
@@ -363,7 +375,7 @@ def last_run() -> dict | None:
 
 
 def snapshot(day: str | None = None) -> dict:
-    """리그 현황 전체(JSON). 숫자는 전부 코드 계산값, 금액은 모의 장부 기준·비용 차감 후."""
+    """투자운영사 현황 전체(JSON). 숫자는 전부 코드 계산값, 금액은 모의 장부 기준·비용 차감 후."""
     global _SERIES_CACHE
     from services.league.engine import LEAGUE_VERSION, load_config
     cfg = load_config()
@@ -417,8 +429,9 @@ def _snapshot(cfg: dict, day: str) -> dict:
     k_base = cfg.get("base_kospi")
     kospi_line = {d: (k / k_base - 1) * 100 for d, k, _ in bench if k and k_base}
     out_invs = []
+    etf_st = _etf_stats(cfg, day)
     for i in sorted(invs, key=lambda x: -x["stats"]["return_pct"]):
-        verdict, why = graduation(i, cfg, kospi, rate)
+        verdict, why = graduation(i, cfg, kospi, rate, etf_st)
         nav = i["nav"]
         holdings = []
         for c, p in sorted(i["positions"].items(), key=lambda kv: -kv[1]["qty"] * (kv[1].get("last") or 0)):

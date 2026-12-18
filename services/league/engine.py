@@ -1,5 +1,5 @@
 """
-services/league/engine.py — 가상 투자자 리그 일일 실행 (평일 장 마감 후 1회, 2026-12-17)
+services/league/engine.py — AI 투자운영사 일일 실행 (평일 장 마감 후 1회, 2026-12-17)
 
 하루 흐름 (판단일 D, 장 마감 후):
   1) D 일봉 수집(유동성 유니버스 + 보유 종목) — D 봉이 절반 이상 없으면 fail(아무것도 처리 안 함, 재실행 가능)
@@ -39,6 +39,9 @@ MIN_FRESH_RATIO = 0.5
 GRADUATION = {   # 따라 해볼 만한지 판정 기준 — 실험 시작 시 고정(사후 변경 금지)
     "min_closed_trades": 30,          # 스윙형: 청산 30건 이상
     "min_months_monthly": 6,          # 월 리밸런싱형: 6개월 이상 운용
+    "min_months_all": 6,              # 모든 자회사: 최소 6개월(한 국면만 보고 판정하지 않도록, 2026-12-18)
+    "beat_etf": True,                 # 비용 차감 후 KOSPI200 ETF 단순보유보다 높을 것(실전 대안이 ETF이므로)
+    "mdd_not_worse_than_etf": True,   # 최대낙폭이 ETF보다 나쁘지 않을 것
     "beat_twins_share": 90,           # 무작위 쌍둥이의 90% 이상을 앞설 것
     "max_mdd_pct": -20,               # 최대낙폭이 -20%보다 나쁘면 탈락
     "beat_kospi_and_rate": True,      # 비용 차감 후 KOSPI와 기준금리 누적을 모두 앞설 것
@@ -113,7 +116,7 @@ def start_league(day: str, base_kospi: float | None, base_rate: float | None) ->
 
 
 def reset_for_new_version(cfg: dict) -> None:
-    """규칙이 바뀐 새 버전으로 리그를 다시 시작(CLAUDE.md: 전략 규칙을 바꾸면 새 리그).
+    """규칙이 바뀐 새 버전으로 투자운영사를 다시 시작(CLAUDE.md: 전략 규칙을 바꾸면 새 리그).
     옛 설정은 system_settings에 보관하고 리그 장부(ai_inv_*)는 비운다."""
     from db.database import get_conn
     key = f"league.config.archive.{cfg.get('start_date')}.v{cfg.get('version', 1)}"
@@ -124,7 +127,7 @@ def reset_for_new_version(cfg: dict) -> None:
         for t in ("ai_inv_decisions", "ai_inv_trades", "ai_inv_nav", "ai_inv_benchmarks"):
             conn.execute(text(f"DELETE FROM {t}"))
         conn.execute(text("DELETE FROM system_settings WHERE key=:k"), {"k": CONFIG_KEY})
-    logger.warning("[리그] v%s → v%s 새로 시작(옛 설정 보관: %s)", cfg.get("version", 1), LEAGUE_VERSION, key)
+    logger.warning("[투자운영사] v%s → v%s 새로 시작(옛 설정 보관: %s)", cfg.get("version", 1), LEAGUE_VERSION, key)
 
 
 # ── DB 보조 ────────────────────────────────────────────────────
@@ -448,7 +451,7 @@ def _parent_follow_orders(day: str, states: dict, bars: dict, fund: dict) -> dic
     try:
         recs = P.new_recs_for(day, prev_trading_day(day))
     except Exception as e:
-        logger.warning("[리그] 모회사 추천 조회 실패: %s", e)
+        logger.warning("[투자운영사] 모회사 추천 조회 실패: %s", e)
         return {}
     st = states["parent"]
     closes_prev = {c: p.get("last") for c, p in st["positions"].items()}
@@ -555,7 +558,7 @@ def last_complete_day(now: datetime | None = None) -> str:
 
 
 def run_check(day: str | None = None, fetcher=None, llm=None) -> str:
-    """실데이터·실모델로 리그 하루치를 '판단까지만' 돌려 본다. DB에 아무것도 쓰지 않는다(리그 시작일도 고정 안 함).
+    """실데이터·실모델로 투자운영사 하루치를 '판단까지만' 돌려 본다. DB에 아무것도 쓰지 않는다(리그 시작일도 고정 안 함).
 
     확인 항목: 유니버스 스냅샷, 일봉 신선도, 전략별 후보 수, LLM 투자자 2명의 응답 해석(유효 건수 > 0), 소요 시간·메모리.
     """
@@ -564,7 +567,7 @@ def run_check(day: str | None = None, fetcher=None, llm=None) -> str:
     from agents.league_agents import decide_ai
     t0 = time.time()
     day = day or last_complete_day()
-    lines = [f"[리그 시험 실행] 기준일 {day} (읽기 전용 — DB 기록 없음)"]
+    lines = [f"[투자운영사 시험 실행] 기준일 {day} (읽기 전용 — DB 기록 없음)"]
     snap, fund = M.load_universe(day)
     lines.append(f"- 유니버스: 스냅샷 {snap}, 시총 {M.MIN_MCAP_EOK}억+ {len(fund)}종목, 금융업 판별 "
                  f"{sum(1 for f in fund.values() if f.get('is_fin') is not None)}/{len(fund)}")

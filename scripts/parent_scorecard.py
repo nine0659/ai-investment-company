@@ -8,7 +8,8 @@ stock_recommendations의 모든 추천을 투자운영사와 같은 규칙으로
   ① 무작위 종목 50개(같은 손절·목표 거리 %) — 운으로 얻을 수 있는 결과 분포
   ② KOSPI200 ETF(069500) 같은 기간 보유
   ③ 대형 유동주 300종목 같은 기간 보유 중앙값
-DB에 아무것도 쓰지 않는다. 결과는 표준 출력.
+결과는 표준 출력. --save 옵션이면 요약을 system_settings('parent.scorecard')에 저장해
+자회사들이 모회사 자료를 얼마나 믿을지 판단하는 근거로 쓴다(services/league/parent.py).
 """
 import math
 import random
@@ -168,6 +169,21 @@ def main():
               f"{'-' if r['pctile'] is None else f'{r['pctile']:.0f}'}")
     if n < 30:
         print(f"⚠️ 표본 {n}건 — 결론이 아니라 방향 확인용입니다(30건 이상 권장).")
+    if "--save" in sys.argv:
+        import json
+        from datetime import datetime
+        from db.database import get_conn
+        summary = (f"모회사 추천 {n}건({rows[0]['d']}~{rows[-1]['d']}, 청산 {len(closed)}) 같은 규칙 재현: 승률 "
+                   f"{sum(1 for r in rows if r['ret'] > 0) / n * 100:.0f}%, 평균 {st.mean(r['ret'] for r in rows):+.1f}%, "
+                   f"손절 {sum(1 for r in rows if '손절' in r['why'])}·익절 {sum(1 for r in rows if '익절' in r['why'])}, "
+                   f"ETF 대비 {st.mean(r['ret'] - r['etf'] for r in rows):+.1f}%p, 같은 규칙 무작위 종목 대비 평균 백분위 "
+                   f"{st.mean(pc):.0f}(50=운 수준){' — 표본 부족, 방향 참고만' if n < 30 else ''}")
+        with get_conn() as conn:
+            conn.execute(text("DELETE FROM system_settings WHERE key='parent.scorecard'"))
+            conn.execute(text("INSERT INTO system_settings (key, value) VALUES ('parent.scorecard', :v)"),
+                         {"v": json.dumps({"as_of": datetime.now().strftime("%Y-%m-%d"), "summary": summary,
+                                           "n": n, "avg_pctile": st.mean(pc)}, ensure_ascii=False)})
+        print("[저장] system_settings parent.scorecard")
 
 
 if __name__ == "__main__":
