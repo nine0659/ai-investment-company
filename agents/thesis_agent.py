@@ -302,7 +302,9 @@ VIX(공포지수): {_mkt('vix')} | 원/달러: {_mkt('usd_krw')}
         f"━━━━━━━━━━━━━━━━━━━━━━━━━━\n"
         f"경기 사이클·6~12개월 전망·자산배분·확신 아이디어\n\n"
     )
-    send_message(header + full_report)
+    from services.notify_policy import skip as _skip_send
+    if not _skip_send("월간 투자관"):
+        send_message(header + full_report)
     logger.info("[투자관에이전트] 완료")
 
 

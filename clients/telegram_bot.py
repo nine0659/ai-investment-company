@@ -29,6 +29,7 @@
   /auto buy_on/buy_off              — 자동 진입만 제어
   /exposure                         — 오늘 포지션 노출도 + 드로다운 현황
   /pause [일수]                     — 자동 실행 N일 일시 중단
+  /briefing on|off                  — 정기 브리핑 발송 켜기/끄기
   /help                             — 명령어 안내
   [자유 텍스트]                     — AI 투자 어드바이저 대화
 """
@@ -1037,6 +1038,21 @@ def _cmd_exposure(chat_id: str, _args: str) -> None:
         _send(chat_id, f"❌ 노출도 조회 오류: {e}")
 
 
+def _cmd_briefing(chat_id: str, args: str) -> None:
+    """/briefing on|off — 정기 브리핑 텔레그램 발송 켜기/끄기(분석·저장은 항상 계속)."""
+    from services.notify_policy import briefings_muted, set_briefings
+    a = args.strip().lower()
+    if a in ("on", "켜기", "켜"):
+        set_briefings(True)
+    elif a in ("off", "끄기", "꺼"):
+        set_briefings(False)
+    state = "꺼짐" if briefings_muted() else "켜짐"
+    _send(chat_id, f"📮 정기 브리핑 발송: *{state}*\n"
+                   "분석·생성은 항상 계속되고, 결과는 AI 투자운영사 앱의 '모회사' 화면에서 볼 수 있습니다.\n"
+                   "보유 종목 공시·장중 이상 신호·시스템 장애 알림은 계속 옵니다.\n"
+                   "`/briefing on` 켜기 · `/briefing off` 끄기")
+
+
 def _cmd_pause(chat_id: str, args: str) -> None:
     """/pause [일수] — 자동 실행 N일 일시 중단."""
     try:
@@ -1415,6 +1431,7 @@ _HANDLERS: dict = {
     "/auto":      _cmd_auto,
     "/exposure":  _cmd_exposure,
     "/pause":     _cmd_pause,
+    "/briefing":  _cmd_briefing,
     "/risk":      lambda c, a: __import__("clients.telegram_advisor_cmds", fromlist=["x"]).cmd_risk(c, a, _send),
     "/perf":      lambda c, a: __import__("clients.telegram_advisor_cmds", fromlist=["x"]).cmd_perf(c, a, _send),
     "/whatif":    lambda c, a: __import__("clients.telegram_advisor_cmds", fromlist=["x"]).cmd_whatif(c, a, _send),

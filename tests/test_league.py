@@ -547,3 +547,20 @@ def test_cached_snapshot_reuses_until_new_day(monkeypatch):
     assert calls == ["2026-12-18"]
     day["v"] = "2026-12-21"
     assert R.cached_snapshot()["day"] == "2026-12-21" and len(calls) == 2
+
+
+def test_parent_view_endpoint(monkeypatch):
+    """모회사 화면 API — 빈 DB에서도 깨지지 않고 구조를 돌려준다."""
+    import base64
+    import importlib
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("WEB_PASSWORD", "secret")
+    import web.app as web_app
+    importlib.reload(web_app)
+    from db.database import init_db
+    init_db()
+    c = TestClient(web_app.app)
+    r = c.get("/api/league/parent", headers={"Authorization": "Basic " + base64.b64encode(b"u:secret").decode()})
+    assert r.status_code == 200, r.text
+    j = r.json()
+    assert {"briefing", "recs", "jobs", "muted"} <= set(j)
