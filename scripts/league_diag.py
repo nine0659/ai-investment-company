@@ -1,4 +1,6 @@
 """투자운영사 진단(읽기 전용): 예약 주문·실행 기록·화면 데이터 계산 시간·운영 서버 응답 시간."""
+import os, sys
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import json
 import time
 import urllib.request
