@@ -497,3 +497,53 @@ def test_league_page_has_no_external_cdn(monkeypatch):
         assert bad not in r.text
     for path in ("/static/league/league.css", "/static/league/alpine-3.17.6.min.js", "/static/league/chart-4.6.3.umd.js"):
         assert c.get(path).status_code == 200            # 인증 없이도 받아진다(데이터 아님)
+
+
+def test_auth_cookie_keeps_login(monkeypatch):
+    """2026-12-21: 한 번 로그인하면 쿠키로 유지(앱 열 때마다 로그인 창 방지). 쿠키 없이·틀린 쿠키는 여전히 차단."""
+    import base64
+    import importlib
+    from fastapi.testclient import TestClient
+    monkeypatch.setenv("WEB_PASSWORD", "secret")
+    import web.app as web_app
+    importlib.reload(web_app)
+    c = TestClient(web_app.app)
+    assert c.get("/league").status_code == 401
+    r = c.get("/league", headers={"Authorization": "Basic " + base64.b64encode(b"u:secret").decode()})
+    assert r.status_code == 200 and "inv_auth" in r.cookies
+    assert c.get("/league").status_code == 200                       # 같은 기기: 다시 안 묻는다
+    c2 = TestClient(web_app.app)
+    c2.cookies.set("inv_auth", "forged")
+    assert c2.get("/league").status_code == 401
+
+
+def test_cached_snapshot_reuses_until_new_day(monkeypatch):
+    """정산일이 같으면 저장된 화면 데이터를 그대로(재계산 없음), 새 정산일이면 재계산."""
+    import json as _j
+    from services.league import report as R
+    store = {}
+    calls = []
+
+    class _Conn:
+        def __enter__(self): return self
+        def __exit__(self, *a): return False
+        def execute(self, *a, **k):
+            class _R:
+                def scalar(_s): return store.get("v")
+            return _R()
+    monkeypatch.setattr(R, "_conn", lambda: _Conn())
+    monkeypatch.setattr(R, "last_run", lambda: {"status": "success"})
+    day = {"v": "2026-12-18"}
+    monkeypatch.setattr(R, "_latest_day", lambda: day["v"])
+    from services.league.engine import LEAGUE_VERSION
+
+    def _refresh():
+        calls.append(day["v"])
+        data = {"started": True, "day": day["v"], "investors": []}
+        store["v"] = _j.dumps({"version": LEAGUE_VERSION, "data": data})
+        return data
+    monkeypatch.setattr(R, "refresh_cache", _refresh)
+    R.cached_snapshot(); R.cached_snapshot()
+    assert calls == ["2026-12-18"]
+    day["v"] = "2026-12-21"
+    assert R.cached_snapshot()["day"] == "2026-12-21" and len(calls) == 2

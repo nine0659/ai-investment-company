@@ -337,6 +337,11 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
               f"모회사 자료 {'있음' if pkg['available'] else '없음'}(추천 {len(pkg['recs'])}건), "
               f"모회사 추종 신규 {len(parent_orders.get('parent', []))}건")
     record_job("league_daily", status, detail)
+    try:                                   # 화면(앱)용 데이터를 미리 계산해 둔다 — 열 때마다 20초 계산하던 문제(2026-12-21)
+        from services.league.report import refresh_cache
+        refresh_cache()
+    except Exception as e:
+        logger.warning("[투자운영사] 화면 캐시 갱신 실패(다음 조회 때 재계산): %s", e)
     return {"status": status, "detail": detail, "day": day, "next_day": nxt}
 
 

@@ -1,4 +1,4 @@
-"""투자운영사 진단(읽기 전용): 예약 주문·실행 기록·화면 데이터 계산 시간·운영 서버 응답 시간."""
+"""투자운영사 진단(장부는 읽기만, 화면 캐시만 갱신): 예약 주문·실행 기록·화면 데이터 계산 시간·운영 서버 응답 시간."""
 import os, sys
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 import json
@@ -23,11 +23,10 @@ with get_conn() as c:
     print("== NAV 마지막 날짜 ==")
     print(" ", c.execute(text("SELECT max(date), count(distinct portfolio) FROM ai_inv_nav")).fetchone())
 
-from services.league.report import snapshot
-for i in range(2):
-    t = time.time()
-    s = snapshot()
-    print(f"snapshot 계산 {i+1}회차: {time.time()-t:.1f}s, 크기 {len(json.dumps(s, ensure_ascii=False))/1024:.0f}KB, day={s.get('day')}")
+from services.league.report import cached_snapshot, refresh_cache
+t = time.time(); refresh_cache(); print(f"화면 캐시 갱신(전체 계산): {time.time()-t:.1f}s")
+t = time.time(); s = cached_snapshot()
+print(f"캐시 조회: {time.time()-t:.2f}s, 크기 {len(json.dumps(s, ensure_ascii=False))/1024:.0f}KB, day={s.get('day')}")
 
 for path in ("/health", "/health", "/api/status"):
     t = time.time()

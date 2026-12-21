@@ -1,4 +1,4 @@
-name: AI 투자운영사 진단 (read-only)
+name: AI 투자운영사 진단 (장부 읽기 전용·화면 캐시 갱신)
 on:
   workflow_dispatch:
   push:
