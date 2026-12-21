@@ -519,3 +519,37 @@ def cached_snapshot() -> dict:
     except Exception as e:
         logger.warning("[투자운영사] 화면 캐시 읽기 실패(재계산): %s", e)
     return refresh_cache()
+
+
+# ── 모회사 화면 (2026-12-21: 텔레그램 정기 브리핑 발송을 끈 대신 앱에서 확인) ──────────────
+_RUN_LABEL = {"pre_market": "장전 브리핑", "close_market": "주간 마감 브리핑"}
+_PARENT_JOBS = (("weekly_picks", "주간 추천"), ("discovery_weekly", "종목 발굴"), ("daily_digest", "발굴·공시 요약"),
+                ("universe_screen", "전 종목 스크리닝"), ("dart_events", "공시 수집"))
+
+
+def parent_view() -> dict:
+    """모회사(투자자문 에이전트)가 만든 최신 결과물과 생성 상태. 가볍게(쿼리 몇 개) 매번 새로 읽는다."""
+    from datetime import datetime as _dt
+    from zoneinfo import ZoneInfo
+    from services.league.parent import recommendations
+    today = _dt.now(ZoneInfo("Asia/Seoul")).strftime("%Y-%m-%d")
+    out: dict = {"today": today, "briefing": None, "recs": [], "jobs": [], "muted": None}
+    try:
+        from services.notify_policy import briefings_muted
+        out["muted"] = briefings_muted()
+    except Exception:
+        pass
+    with _conn() as conn:
+        r = conn.execute(text("SELECT date, run_type, market_direction, ceo_report FROM reports "
+                              "WHERE ceo_report IS NOT NULL AND ceo_report<>'' ORDER BY date DESC, id DESC LIMIT 1")).fetchone()
+        if r:
+            out["briefing"] = {"date": r[0], "run_type": r[1], "label": _RUN_LABEL.get(r[1], r[1]),
+                               "direction": r[2], "text": str(r[3] or "")[:8000]}
+        for name, label in _PARENT_JOBS:
+            j = conn.execute(text("SELECT date, status, detail FROM job_runs WHERE job_name=:n ORDER BY id DESC LIMIT 1"),
+                             {"n": name}).fetchone()
+            if j:
+                out["jobs"].append({"label": label, "date": j[0], "status": j[1], "detail": (j[2] or "")[:120]})
+    out["recs"] = [{k: v for k, v in x.items() if k != "rationale"} | {"rationale": (x.get("rationale") or "")[:200]}
+                   for x in recommendations(today, days=30)[:20]]
+    return out

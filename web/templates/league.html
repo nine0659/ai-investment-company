@@ -32,7 +32,7 @@
 <div class="max-w-md mx-auto px-4 pt-[max(16px,env(safe-area-inset-top))] pb-8">
 
   <!-- ── 목록 화면 ── -->
-  <template x-if="!cur">
+  <template x-if="!cur && sel !== 'hq'">
     <div class="space-y-4">
       <div class="row pt-2">
         <div>
@@ -67,6 +67,15 @@
             </div>
           </div>
 
+          <!-- 모회사(투자자문 에이전트) 바로가기 -->
+          <a href="#hq" class="card px-4 py-3 row active:bg-white/5">
+            <div class="min-w-0">
+              <div class="text-sm font-medium">🏛 모회사 · 투자자문 분석</div>
+              <div class="text-[11px] muted truncate" x-text="p.briefing ? ('최신 ' + p.briefing.date.slice(5).replace('-', '/') + ' ' + p.briefing.label + (p.briefing.direction ? ' · 시장 ' + p.briefing.direction : '')) : '분석 결과 불러오는 중…'"></div>
+            </div>
+            <span class="muted">›</span>
+          </a>
+
           <!-- 예약 주문 안내: 체결은 다음 날 시가, 장부 반영은 그날 18:05 정산 후 -->
           <div x-show="pending().n" class="card px-4 py-3 text-sm">
             <b x-text="pending().date.slice(5).replace('-', '/')"></b> 시가 체결 예정 주문
@@ -100,6 +109,47 @@
             '🎓 검증 통과' 전 성적은 운일 수 있습니다.</p>
         </div>
       </template>
+    </div>
+  </template>
+
+  <!-- ── 모회사 화면 ── -->
+  <template x-if="sel === 'hq'">
+    <div class="space-y-4">
+      <div class="row pt-2">
+        <a href="#" class="text-2xl leading-none pr-3">‹</a>
+        <div class="flex-1 font-bold">모회사 · 투자자문 분석</div>
+      </div>
+      <div x-show="!p.today" class="muted text-sm">불러오는 중…</div>
+      <div x-show="p.muted" class="text-[11px] muted">텔레그램 정기 브리핑은 꺼져 있습니다(분석·생성은 매일 계속). 다시 켜기: 텔레그램 <b>/briefing on</b></div>
+
+      <div class="card p-4 space-y-1 text-sm">
+        <div class="font-semibold mb-1">생성 상태</div>
+        <div class="row" x-show="p.briefing"><span x-text="p.briefing && p.briefing.label"></span><span class="text-emerald-400" x-text="p.briefing && (p.briefing.date.slice(5).replace('-', '/') + ' 생성')"></span></div>
+        <template x-for="j in p.jobs || []" :key="j.label">
+          <div class="row"><span x-text="j.label"></span>
+            <span :class="j.status === 'fail' ? 'text-red-400' : 'text-emerald-400'"
+                  x-text="j.date.slice(5).replace('-', '/') + ' ' + ({success: '정상', fail: '실패', empty: '내용 없음', skipped: '휴장 건너뜀'}[j.status] || j.status)"></span></div>
+        </template>
+      </div>
+
+      <div class="card">
+        <div class="px-4 pt-4 pb-2 text-sm font-semibold">추천 종목 (최근 30일) <span class="text-[11px] muted font-normal">· 모회사 추천 추종 자회사가 그대로 따름</span></div>
+        <div x-show="!(p.recs || []).length" class="px-4 pb-4 text-sm muted">최근 추천 없음</div>
+        <template x-for="(r, n) in p.recs || []" :key="n">
+          <div class="px-4 py-3 border-t border-white/5 text-sm" x-data="{open:false}" @click="open=!open">
+            <div class="row"><span><b x-text="r.name"></b> <span class="text-[11px] muted" x-text="r.date.slice(5).replace('-', '/')"></span></span>
+              <span class="text-[11px] muted" x-text="r.result || '추적 중'"></span></div>
+            <div class="text-[11px] muted">진입 <span x-text="won(r.entry)"></span> · 목표 <span x-text="won(r.target)"></span> · 손절 <span x-text="won(r.stop)"></span></div>
+            <div x-show="open" x-cloak class="text-xs muted mt-1" x-text="r.rationale"></div>
+          </div>
+        </template>
+      </div>
+
+      <div class="card p-4" x-show="p.briefing">
+        <div class="text-sm font-semibold mb-2" x-text="p.briefing && ('최신 ' + p.briefing.label + ' (' + p.briefing.date + ')')"></div>
+        <div class="text-[11px] muted mb-2">브리핑의 매수·매도·비중 조언은 실제 계좌(미래에셋) 기준입니다.</div>
+        <div class="text-sm whitespace-pre-wrap leading-relaxed" x-text="p.briefing && p.briefing.text.replace(/[*_`]/g, '')"></div>
+      </div>
     </div>
   </template>
 
@@ -229,7 +279,7 @@
 <script>
 function app() {
   return {
-    d: {}, sel: null, tab: '보유', loading: true, err: '', chart: null,
+    d: {}, p: {}, sel: null, tab: '보유', loading: true, err: '', chart: null,
     get cur() { return (this.d.investors || []).find(v => v.id === this.sel) || null; },
     get total() {
       const v = this.d.investors || [], cap = (this.d.capital || 0) * v.length;
@@ -244,7 +294,14 @@ function app() {
     get nextOrders() {
       return (this.cur?.next_orders || []).flatMap(p => p.orders);
     },
+    async loadParent() {
+      try {
+        const r = await fetch('/api/league/parent', { credentials: 'same-origin', cache: 'no-store' });
+        if (r.ok) this.p = await r.json();
+      } catch (e) {}
+    },
     async load() {
+      this.loadParent();
       // 지난번 받은 화면을 먼저 보여준다(기기 저장분) — 새 데이터는 뒤에서 받아 바꿔 끼운다
       let shown = false;
       try {

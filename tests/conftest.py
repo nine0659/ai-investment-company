@@ -9,6 +9,8 @@ import sys
 from pathlib import Path
 
 os.environ["DB_FORCE_SQLITE"] = "1"
+# 기존 발송 배선 테스트는 '발송 켜짐'을 전제로 한다 — 끔(운영 기본값) 동작은 test_notify_policy가 따로 검증
+os.environ.setdefault("NOTIFY_BRIEFINGS", "on")
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 

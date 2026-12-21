@@ -542,6 +542,11 @@ def node_send_telegram(state: InvestmentState) -> InvestmentState:
                 except Exception:
                     pass
                 gate = again
+    try:
+        from services.notify_policy import skip as _skip_send
+        _muted = _skip_send(f"{state.get('run_type', '')} 브리핑")
+    except Exception:
+        _muted = False
     if gate["blocked"]:
         logger.error("[교차검증] 발송 보류: %s", gate["reason"])
         try:  # 보류는 텔레그램 경보 1통뿐이라 놓치면 브리핑이 안 간 걸 아무도 모른다 — 대장에도 남긴다
@@ -555,13 +560,17 @@ def node_send_telegram(state: InvestmentState) -> InvestmentState:
         except Exception as e:
             logger.warning("[교차검증] 슬롯 해제 실패: %s", e)
         try:
-            send_error_alert(
-                f"[발송 보류] {state.get('run_type','')} 브리핑에 고신뢰도 액션과 "
-                f"시장 데이터 불일치가 함께 발견돼 자동발송을 보류했습니다.\n{gate['reason']}\n"
-                f"데이터 확인 후 수동 재실행하세요: python main.py --type <해당타입>"
-            )
+            if not _muted:   # 정기 브리핑 발송이 꺼져 있으면 보류 알림도 보내지 않는다(대장 기록은 남음)
+                send_error_alert(
+                    f"[발송 보류] {state.get('run_type','')} 브리핑에 고신뢰도 액션과 "
+                    f"시장 데이터 불일치가 함께 발견돼 자동발송을 보류했습니다.\n{gate['reason']}\n"
+                    f"데이터 확인 후 수동 재실행하세요: python main.py --type <해당타입>"
+                )
         except Exception:
             pass
+        return state
+
+    if _muted:
         return state
 
     try:

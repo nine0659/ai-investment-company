@@ -200,6 +200,16 @@ async def league_api(_: None = Depends(_check_auth)):
         return JSONResponse({"started": False, "error": str(e)[:200]}, status_code=500)
 
 
+@app.get("/api/league/parent")
+async def league_parent_api(_: None = Depends(_check_auth)):
+    try:
+        from services.league.report import parent_view
+        return JSONResponse(await asyncio.to_thread(parent_view))
+    except Exception as e:
+        logger.warning("[투자운영사] 모회사 화면 조회 실패: %s", e)
+        return JSONResponse({"error": str(e)[:200]}, status_code=500)
+
+
 # ── REST API ─────────────────────────────────────────────────────
 
 @app.get("/api/status")

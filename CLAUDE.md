@@ -53,6 +53,8 @@ db/database.py        ← SQLAlchemy 테이블 정의. DATABASE_URL=Neon Postgre
 tests/                ← 전부 과거 실제 사고의 회귀 테스트. 지우지 마라.
 ```
 
+> **텔레그램 정기 브리핑 발송 꺼짐(2026-12-21 사용자 결정)**: 아래 표의 브리핑·추천·발굴·요약·복기·투자관은 **생성·저장은 그대로, 발송만 생략**한다(`services/notify_policy.py`, `system_settings.notify.briefings`, 기본 off, 봇 `/briefing on|off`). 자회사(AI 투자운영사)가 모회사 결과물을 매일 입력으로 쓰므로 **생성 잡을 멈추거나 지우지 말 것.** 계속 발송: 보유 종목 공시 알림·장중 이상 신호·08:05 장애 경보·봇 명령 응답. 결과는 앱 `/league#hq`(모회사 화면, `/api/league/parent`)에서 본다. 새 정기 발송 경로를 만들면 `notify_policy.skip()`을 함께 넣을 것.
+
 ## 현재 스케줄 (2026-10-22 일일 발굴·공시 요약 추가 후 — 정기 메시지 주 6통 + 평일 일일 요약 5통 + 조건부 1통 + 무발송 잡)
 
 | 시각 | 잡 | 내용 |

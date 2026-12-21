@@ -103,6 +103,12 @@ def send_new_position_approvals(date: str, recs: list[dict]) -> None:
     if not recs:
         return
     try:
+        from services.notify_policy import skip as _skip_send
+        if _skip_send("신규편입 승인 카드"):
+            return
+    except Exception:
+        pass
+    try:
         from clients.telegram_client import send_message_with_buttons
 
         for r in recs:

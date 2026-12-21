@@ -307,7 +307,9 @@ def job_weekly_picks():
 
     header = f"📮 *주간 추천 브리핑* ({now.strftime('%Y.%m.%d')})\n\n"
     divider = "\n\n" + "━" * 20 + "\n\n"
-    send_message(header + divider.join(parts))
+    from services.notify_policy import skip as _skip_send
+    if not _skip_send("주간 추천"):
+        send_message(header + divider.join(parts))
     record_job("weekly_picks", "success", f"섹션 {len(parts)}개")
     logger.info("주간 추천 브리핑 발송 완료 (%d개 섹션)", len(parts))
 
@@ -474,7 +476,9 @@ def job_daily_digest():
         return
     try:
         from services.daily_digest import run_daily_job
-        status, detail, sent = run_daily_job(wait=True)        # 스크리너가 느린 날엔 최대 10분 기다린다
+        from services.notify_policy import skip as _skip_send
+        _fn = (lambda _t: True) if _skip_send("일일 발굴·공시 요약") else None
+        status, detail, sent = run_daily_job(send_fn=_fn, wait=True)        # 스크리너가 느린 날엔 최대 10분 기다린다
         record_job("daily_digest", status, detail)
         if status == "fail" or sent is None:
             release_report_slot(date_str, "daily_digest")      # 무발송/실패면 수동 재실행이 가능하도록 슬롯을 돌려준다
@@ -565,7 +569,8 @@ def job_rebound_screener():
         return
     try:
         from agents.rebound_screener_agent import run_rebound_screen
-        report = run_rebound_screen(send=True)
+        from services.notify_policy import briefings_muted
+        report = run_rebound_screen(send=not briefings_muted())
         from agents.rebound_screener_agent import DATA_FAIL_MARK
         if isinstance(report, str) and DATA_FAIL_MARK in report:
             # 사용자에겐 경고가 갔지만 대장엔 success로 남던 사각지대 — 데이터 수집 실패는 fail로 기록
@@ -602,7 +607,8 @@ def job_discovery_weekly():
         return
     try:
         from agents.discovery_agent import run_discovery
-        run_discovery(send=True, silent_if_empty=True)
+        from services.notify_policy import briefings_muted
+        run_discovery(send=not briefings_muted(), silent_if_empty=True)
         record_job("discovery_weekly", "success")
     except Exception as e:
         logger.error("종목 발굴(주간) 실패: %s", e)

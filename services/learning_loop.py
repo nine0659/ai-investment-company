@@ -473,7 +473,12 @@ def run_weekly(date: str | None = None) -> str:
     week_ago = (datetime.strptime(date, "%Y-%m-%d") - timedelta(days=7)).strftime("%Y-%m-%d")
     fresh = any(r["date"] >= week_ago for r in f_rows)
     sent = False
-    if saved or (cycle and fresh):
+    try:
+        from services.notify_policy import skip as _skip_send
+        _muted = _skip_send("주간 복기")
+    except Exception:
+        _muted = False
+    if (saved or (cycle and fresh)) and not _muted:
         try:
             from services.report_service import claim_report_slot, release_report_slot
             from clients.telegram_client import send_message
