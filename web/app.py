@@ -6,6 +6,8 @@ FastAPI 기반 — 브라우저(PC/모바일)에서 24시간 접근 가능
 """
 import asyncio
 import base64
+import hashlib
+import hmac
 import json
 import logging
 import os
@@ -50,9 +52,26 @@ templates  = Jinja2Templates(directory=str(_BASE_DIR / "templates"))
 _security  = HTTPBasic(auto_error=False)
 
 
-def _check_auth(credentials: HTTPBasicCredentials | None = Depends(_security)):
+# 로그인 유지 쿠키(2026-12-21 사용자 요청: 앱을 열 때마다 로그인 창이 떠서 불편) — 한 번 로그인하면
+# 이 기기에서는 400일 동안 다시 묻지 않는다. 값은 비밀번호에서 만든 서명이라 비밀번호를 바꾸면 모두 무효가 된다.
+_AUTH_COOKIE = "inv_auth"
+_AUTH_COOKIE_DAYS = 400
+
+
+def _cookie_token() -> str:
+    return hmac.new(_WEB_PASSWORD.encode(), b"inv-web-cookie-v1", hashlib.sha256).hexdigest()
+
+
+def _has_auth_cookie(request: Request) -> bool:
+    v = request.cookies.get(_AUTH_COOKIE, "")
+    return bool(_WEB_PASSWORD and v) and secrets.compare_digest(v, _cookie_token())
+
+
+def _check_auth(request: Request, credentials: HTTPBasicCredentials | None = Depends(_security)):
     if not _WEB_PASSWORD:
         raise HTTPException(status_code=503, detail="WEB_PASSWORD 미설정")
+    if _has_auth_cookie(request):
+        return
     if credentials is None or not secrets.compare_digest(credentials.password, _WEB_PASSWORD):
         raise HTTPException(
             status_code=401,
@@ -76,6 +95,9 @@ async def _require_auth_for_private_routes(request: Request, call_next):
             status_code=503,
         )
 
+    if _has_auth_cookie(request):
+        return await call_next(request)
+
     header = request.headers.get("authorization", "")
     scheme, _, value = header.partition(" ")
     if scheme.lower() != "basic" or not value:
@@ -96,7 +118,11 @@ async def _require_auth_for_private_routes(request: Request, call_next):
             status_code=401,
             headers=_AUTH_HEADER,
         )
-    return await call_next(request)
+    response = await call_next(request)
+    response.set_cookie(_AUTH_COOKIE, _cookie_token(), max_age=_AUTH_COOKIE_DAYS * 86400,
+                        httponly=True, secure=request.url.scheme == "https" or
+                        request.headers.get("x-forwarded-proto") == "https", samesite="lax", path="/")
+    return response
 
 def _sse(data: dict) -> str:
     return f"data: {json.dumps(data, ensure_ascii=False)}\n\n"
@@ -167,8 +193,8 @@ async def league_page(request: Request, _: None = Depends(_check_auth)):
 @app.get("/api/league")
 async def league_api(_: None = Depends(_check_auth)):
     try:
-        from services.league.report import snapshot
-        return JSONResponse(await asyncio.to_thread(snapshot))
+        from services.league.report import cached_snapshot
+        return JSONResponse(await asyncio.to_thread(cached_snapshot))
     except Exception as e:
         logger.warning("[투자운영사] 현황 조회 실패: %s", e)
         return JSONResponse({"started": False, "error": str(e)[:200]}, status_code=500)

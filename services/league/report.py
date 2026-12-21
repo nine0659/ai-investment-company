@@ -7,11 +7,14 @@ from __future__ import annotations
 
 import json
 import math
+import logging
 from datetime import date as _date
 
 from sqlalchemy import text
 
 from services.league.strategies import STRATEGIES
+
+logger = logging.getLogger(__name__)
 
 
 def _conn():
@@ -484,3 +487,35 @@ def _snapshot(cfg: dict, day: str) -> dict:
             "costs": cfg["costs"], "graduation_rule": cfg["graduation"],
             "bench": {"kospi_pct": kospi, "rate_pct": rate, "etf_pct": etf_pct},
             "investors": out_invs}
+
+
+# ── 화면 캐시 (2026-12-21) ─────────────────────────────────────
+# snapshot()은 포트폴리오·체결·주문을 모두 다시 읽어 운영 DB 기준 약 20초 걸린다.
+# 장부는 하루 한 번(18:05 정산)만 바뀌므로, 정산 직후 계산해 system_settings에 저장해 두고 그대로 내려준다.
+CACHE_KEY = "league.snapshot.cache"
+
+
+def refresh_cache() -> dict:
+    from services.league.engine import load_config
+    from services.profile_service import set_setting_raw
+    data = snapshot()
+    cfg = load_config() or {}
+    if data.get("started"):
+        set_setting_raw(CACHE_KEY, json.dumps({"version": cfg.get("version"), "data": data}, ensure_ascii=False, default=str))
+    return data
+
+
+def cached_snapshot() -> dict:
+    """저장된 화면 데이터가 최신(같은 버전·같은 정산일)이면 그대로, 아니면 새로 계산해 저장한다."""
+    from services.league.engine import LEAGUE_VERSION
+    try:
+        with _conn() as conn:
+            raw = conn.execute(text("SELECT value FROM system_settings WHERE key=:k"), {"k": CACHE_KEY}).scalar()
+        obj = json.loads(raw) if raw else None
+        if obj and obj.get("version") == LEAGUE_VERSION and obj["data"].get("day") == _latest_day():
+            data = obj["data"]
+            data["run"] = last_run()          # 실행 상태 배너는 항상 최신으로
+            return data
+    except Exception as e:
+        logger.warning("[투자운영사] 화면 캐시 읽기 실패(재계산): %s", e)
+    return refresh_cache()

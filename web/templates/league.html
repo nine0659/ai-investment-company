@@ -67,6 +67,13 @@
             </div>
           </div>
 
+          <!-- 예약 주문 안내: 체결은 다음 날 시가, 장부 반영은 그날 18:05 정산 후 -->
+          <div x-show="pending().n" class="card px-4 py-3 text-sm">
+            <b x-text="pending().date.slice(5).replace('-', '/')"></b> 시가 체결 예정 주문
+            <b x-text="pending().n + '건'"></b>
+            <div class="text-[11px] muted mt-1">모의 체결은 장 마감 후 18:05 정산 때 그날 시가로 장부에 반영됩니다. 종목은 각 자회사 '주문' 탭.</div>
+          </div>
+
           <!-- 자회사 목록 -->
           <div class="card">
             <div class="row px-4 pt-4 pb-2 text-xs muted"><span>자회사 (수익률 순)</span><span>누적 수익률</span></div>
@@ -229,21 +236,35 @@ function app() {
       return { cap: cap || 1, nav: v.reduce((a, x) => a + x.nav, 0), pnl: v.reduce((a, x) => a + x.cum_amt, 0),
                today: v.reduce((a, x) => a + x.today_amt, 0) };
     },
+    pending() {
+      const ps = (this.d.investors || []).flatMap(v => v.next_orders || []);
+      const n = ps.reduce((a, p) => a + p.orders.length, 0);
+      return { n, date: ps.length ? ps.map(p => p.date).sort()[0] : '' };
+    },
     get nextOrders() {
       return (this.cur?.next_orders || []).flatMap(p => p.orders);
     },
     async load() {
-      const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 30000);
+      // 지난번 받은 화면을 먼저 보여준다(기기 저장분) — 새 데이터는 뒤에서 받아 바꿔 끼운다
+      let shown = false;
+      try {
+        const saved = JSON.parse(localStorage.getItem('league.last') || 'null');
+        if (saved && saved.investors) { this.d = saved; this.loading = false; shown = true; this.route(); }
+      } catch (e) {}
+      const ctl = new AbortController(); const timer = setTimeout(() => ctl.abort(), 45000);
       try {
         const r = await fetch('/api/league', { credentials: 'same-origin', signal: ctl.signal, cache: 'no-store' });
-        if (r.status === 401) throw new Error('로그인이 풀렸습니다. 아래 "다시 불러오기" 대신 화면을 새로고침하면 로그인 창이 뜹니다.');
+        if (r.status === 401) throw new Error('로그인이 풀렸습니다. 화면을 새로고침하면 로그인 창이 뜹니다(한 번만 하면 됩니다).');
         if (!r.ok) throw new Error('불러오기 실패 (' + r.status + ')');
-        this.d = await r.json();
+        const fresh = await r.json();
+        this.d = fresh; this.err = '';
+        try { if (fresh.investors) localStorage.setItem('league.last', JSON.stringify(fresh)); } catch (e) {}
       } catch (e) {
-        this.err = e.name === 'AbortError' ? '서버 응답이 늦습니다(무료 서버가 깨어나는 중일 수 있음). 잠시 후 다시 불러오기를 눌러주세요.' : e.message;
+        if (!shown) this.err = e.name === 'AbortError' ? '서버 응답이 늦습니다(무료 서버가 깨어나는 중일 수 있음). 잠시 후 다시 불러오기를 눌러주세요.' : e.message;
       } finally { clearTimeout(timer); }
       this.loading = false;
-      this.route();
+      if (!shown) this.route();
+      else if (this.sel) this.$nextTick(() => setTimeout(() => this.draw(), 30));
     },
     route() {
       this.sel = location.hash.slice(1) || null; this.tab = '보유';
