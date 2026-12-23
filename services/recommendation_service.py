@@ -276,12 +276,14 @@ def save_recommendations(date: str, recs: list[dict]) -> int:
     """
     if not recs:
         return 0
+    from config.settings import PARENT_VERSION
+
     def _insert(with_conviction: bool) -> None:
         cols = "date, code, name, entry_price, stop_price, target_price, rationale"
         vals = ":date, :code, :name, :entry, :stop, :target, :rationale"
         if with_conviction:
-            cols += ", conviction"
-            vals += ", :conv"
+            cols += ", conviction, parent_version"
+            vals += ", :conv, :pver"
         with get_conn() as conn:
             for r in recs:
                 conn.execute(
@@ -293,6 +295,7 @@ def save_recommendations(date: str, recs: list[dict]) -> int:
                           "target": r["target_price"], "rationale": r["rationale"]}
                 if with_conviction:
                     params["conv"] = r.get("conviction") or None
+                    params["pver"] = PARENT_VERSION
                 conn.execute(text(f"INSERT INTO stock_recommendations ({cols}) VALUES ({vals})"), params)
 
     try:

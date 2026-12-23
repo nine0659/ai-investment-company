@@ -31,6 +31,13 @@ OPENROUTER_MODEL_CEO = os.getenv("OPENROUTER_MODEL_CEO", OPENROUTER_MODEL)
 # 독립 검토자 모델: 주 모델(OpenAI)과 다른 계열이어야 같은 편향을 공유하지 않는다 (2026-10-13).
 # OpenRouter 키가 없거나 호출이 실패하면 주 모델로 폴백 — 검토가 멈추지는 않는다.
 OPENROUTER_MODEL_REVIEW = os.getenv("OPENROUTER_MODEL_REVIEW", "google/gemini-2.5-flash")
+# AI 투자운영사 자회사 판단 모델 — 하나로 고정(2026-12-23). 크레딧 사정에 따라 OpenAI↔OpenRouter 다른 모델로 바뀌면
+# 6개월 성적이 한 전략의 성적이 아니게 된다. 실패하면 다른 모델로 넘기지 않고 그날을 '판단 불가'로 기록한다.
+# "제공자/모델" 형식이면 OpenRouter, 아니면 OpenAI로 호출. 바꾸면 성적이 끊기므로 버전 개정으로 다룰 것.
+LEAGUE_MODEL = os.getenv("LEAGUE_MODEL", "openai/gpt-4.1-mini")
+# 모회사(투자자문) 추천 로직 버전 — 추천·목표가·손절·CEO 판단 프롬프트를 바꾸면 올린다(2026-12-23).
+# 각 추천에 기록되어 '어느 버전 모회사가 낸 추천인지'로 성적을 나눠 볼 수 있다.
+PARENT_VERSION = "P1"
 
 # ── Langfuse Cloud (LLM 호출·파이프라인 관측성, 선택사항) ─────────────
 # 미설정 시(둘 중 하나라도 없으면) 관측성 없이 기존과 완전히 동일하게 동작.

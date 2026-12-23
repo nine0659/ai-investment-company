@@ -32,7 +32,8 @@ _KST = ZoneInfo("Asia/Seoul")
 CONFIG_KEY = "league.config"
 LEAGUE_VERSION = 2   # v2(2026-12-18): 스타일 규칙 + 하우스 철학 투자위원회 심사. 버전이 바뀌면 리그를 새로 시작한다.
 CAPITAL = 10_000_000
-N_TWINS = 10
+N_TWINS = 100       # 2026-12-23: 10 → 100 (10명이면 운으로 '90% 앞섬'을 넘을 확률이 전략당 약 18%, 8곳 중 하나는 약 80%)
+LEGACY_TWINS = 10   # v2 시작(2026-12-18) 때의 쌍둥이 수 — 기존 장부는 지우지 않고 90명을 더해 비교 구간을 새로 잡는다
 ETF_CODE = "069500"
 MIN_FRESH_RATIO = 0.5
 
@@ -42,7 +43,11 @@ GRADUATION = {   # 따라 해볼 만한지 판정 기준 — 실험 시작 시 �
     "min_months_all": 6,              # 모든 자회사: 최소 6개월(한 국면만 보고 판정하지 않도록, 2026-12-18)
     "beat_etf": True,                 # 비용 차감 후 KOSPI200 ETF 단순보유보다 높을 것(실전 대안이 ETF이므로)
     "mdd_not_worse_than_etf": True,   # 최대낙폭이 ETF보다 나쁘지 않을 것
-    "beat_twins_share": 90,           # 무작위 쌍둥이의 90% 이상을 앞설 것
+    "beat_twins_share": 95,           # 무작위 쌍둥이 100명의 95% 이상을 앞설 것(2026-12-23 강화)
+    "confirm_days": 63,               # 1차 통과 후 약 3개월(63거래일) 계속 통과해야 최종 졸업(2026-12-23)
+    "min_regimes": 2,                 # 시장 국면(상승·횡보·하락) 2가지 이상을 각 20거래일 이상 겪을 것(2026-12-23)
+    "regime_min_days": 20,
+    "max_judgment_fail_pct": 5,       # AI 판단 불가일(호출 실패·응답 해석 실패)이 운용일의 5% 이하(2026-12-23)
     "max_mdd_pct": -20,               # 최대낙폭이 -20%보다 나쁘면 탈락
     "beat_kospi_and_rate": True,      # 비용 차감 후 KOSPI와 기준금리 누적을 모두 앞설 것
 }
@@ -115,6 +120,32 @@ def start_league(day: str, base_kospi: float | None, base_rate: float | None) ->
     return cfg
 
 
+def amend_config(cfg: dict, day: str, twin_from: str) -> dict:
+    """기록을 지우지 않는 설정 개정(2026-12-23 사용자 결정: 첫 체결 이틀 만이라 장부는 유지).
+    결과를 보기 전의 개정이라 '사후 끼워 맞추기'가 아니다 — 개정 전 설정은 그대로 보관하고 이력을 남긴다.
+    쌍둥이 비교는 새 쌍둥이가 처음 존재하는 날(twin_from)부터 같은 구간으로만 한다."""
+    if cfg.get("n_twins", LEGACY_TWINS) >= N_TWINS and cfg.get("graduation", {}).get("beat_twins_share") == GRADUATION["beat_twins_share"]:
+        return cfg
+    from db.database import get_conn
+    key = f"league.config.before.{day}"
+    new = dict(cfg)
+    new["graduation"] = {**cfg.get("graduation", {}), **GRADUATION}
+    new["n_twins"] = N_TWINS
+    new["twin_window_from"] = twin_from
+    new.setdefault("amendments", []).append({
+        "date": day, "what": "쌍둥이 10→100명(비교 구간 " + twin_from + "부터), 무작위 대비 95%, 졸업 후 63거래일 재확인, "
+                             "시장 국면 2가지 이상, AI 판단 불가일 5% 이하",
+        "why": "10명 기준으로는 운만으로 졸업할 확률이 높음(전략당 약 18%, 8곳 중 하나 약 80%). 첫 체결 3거래일째, 결과를 보기 전 개정"})
+    with get_conn() as conn:
+        conn.execute(text("DELETE FROM system_settings WHERE key=:k"), {"k": key})
+        conn.execute(text("INSERT INTO system_settings (key, value) VALUES (:k, :v)"),
+                     {"k": key, "v": json.dumps(cfg, ensure_ascii=False)})
+        conn.execute(text("UPDATE system_settings SET value=:v WHERE key=:k"),
+                     {"k": CONFIG_KEY, "v": json.dumps(new, ensure_ascii=False)})
+    logger.warning("[투자운영사] 설정 개정(장부 유지): %s", new["amendments"][-1]["what"])
+    return new
+
+
 def reset_for_new_version(cfg: dict) -> None:
     """규칙이 바뀐 새 버전으로 투자운영사를 다시 시작(CLAUDE.md: 전략 규칙을 바꾸면 새 리그).
     옛 설정은 system_settings에 보관하고 리그 장부(ai_inv_*)는 비운다."""
@@ -150,11 +181,15 @@ def _save_plan(day: str, pf: str, orders: list[dict], note: str = "", raw: str =
 
 
 def _model() -> str:
-    try:
-        from config.settings import OPENAI_MODEL
-        return OPENAI_MODEL
-    except Exception:
-        return ""
+    from agents.league_agents import league_model
+    return league_model()
+
+
+def _fail_status() -> str:
+    """AI 판단을 못 한 날의 상태: 호출 자체 실패면 'llm_fail', 응답은 왔으나 해석 실패면 'parse_fail'.
+    둘 다 '판단 불가'로 성적표에서 구분한다(관망으로 보이지 않게)."""
+    from agents.league_agents import FAILURES
+    return "llm_fail" if FAILURES else "parse_fail"
 
 
 def _has_history(pf: str, before: str) -> bool:
@@ -283,7 +318,11 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
 
     if not cfg:
         cfg = start_league(day, M.fetch_kospi_close(day), M.fetch_base_rate())
+    cfg = amend_config(cfg, day, next_trading_day(day))
     today_bars = {c: i for c, i in ind.items() if i.get("date") == day}
+    blocked, unverified = _cross_check_prices(today_bars, states, todays, day)
+    for c in blocked:
+        today_bars.pop(c, None)
     opens = {c: i["open"] for c, i in today_bars.items()}
     closes = {c: i["close"] for c, i in today_bars.items()}
 
@@ -315,8 +354,12 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
     pkg = P.build(day)
     ctx = {"day": day, "ind": ind, "fund": fund, "llm": llm, "events": _recent_events(day), "parent": pkg}
     notes = {}
+    from agents import league_agents as _LA
+    n_fail = 0
     for strat in STRATEGIES:
+        _LA.FAILURES.clear()
         notes[strat.id] = _plan_strategy(strat, states, ctx, nxt)
+        n_fail += bool(_LA.FAILURES)
     if not states["etf"]["positions"]:
         _save_plan(nxt, "etf", [{"code": ETF_CODE, "side": "buy", "qty": 1}], "ETF 단순보유 매수")
     else:
@@ -331,11 +374,26 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
         conn.execute(text("DELETE FROM ai_inv_benchmarks WHERE date=:d"), {"d": day})
         conn.execute(text("INSERT INTO ai_inv_benchmarks (date, kospi, base_rate) VALUES (:d, :k, :r)"),
                      {"d": day, "k": kospi, "r": rate})
+    regime = M.kospi_regime(day)
+    if regime:
+        try:
+            with get_conn() as conn:
+                conn.execute(text("UPDATE ai_inv_benchmarks SET regime=:g WHERE date=:d"), {"g": regime, "d": day})
+        except Exception as e:
+            logger.warning("[투자운영사] 국면 기록 실패: %s", e)
+    _check_credit()
 
     status = "fail" if kospi is None else "success"
     detail = (f"스냅샷 {snap}, 일봉 {fresh}/{len(codes)}, 직전가 대체 {stale_total}, KOSPI {kospi}, "
               f"모회사 자료 {'있음' if pkg['available'] else '없음'}(추천 {len(pkg['recs'])}건), "
-              f"모회사 추종 신규 {len(parent_orders.get('parent', []))}건")
+              f"모회사 추종 신규 {len(parent_orders.get('parent', []))}건, 국면 {regime or 'N/A'}, "
+              f"AI 판단 불가 {n_fail}곳, 체결가 교차확인 보류 {len(blocked)}·미확인 {unverified}")
+    _save_run_flags(day, blocked, n_fail)
+    try:
+        from services.league.report import update_graduation_tracking
+        update_graduation_tracking(day)
+    except Exception as e:
+        logger.warning("[투자운영사] 졸업 재확인 기록 실패: %s", e)
     record_job("league_daily", status, detail)
     try:                                   # 화면(앱)용 데이터를 미리 계산해 둔다 — 열 때마다 20초 계산하던 문제(2026-12-21)
         from services.league.report import refresh_cache
@@ -343,6 +401,65 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
     except Exception as e:
         logger.warning("[투자운영사] 화면 캐시 갱신 실패(다음 조회 때 재계산): %s", e)
     return {"status": status, "detail": detail, "day": day, "next_day": nxt}
+
+
+PRICE_TOL_PCT = 2.0    # 야후·네이버 시가/종가가 이보다 다르면 그날 그 종목 체결·손익절 판정을 보류
+PRICE_CHECK_MAX = 150
+
+
+def _cross_check_prices(bars: dict, states: dict, todays: dict, day: str) -> tuple[list[str], int]:
+    """(보류 종목, 확인 못 한 수). 본 투자자·규칙만 그림자의 주문·보유 종목만 네이버와 대조한다
+    (쌍둥이 800명의 종목까지 대조하면 호출이 수천 건 — 쌍둥이는 같은 보류 목록을 공유해 조건이 같아진다)."""
+    from clients.naver_client import stock_day_bar
+    codes = set()
+    for pf, st in states.items():
+        if "~r" in pf:
+            continue
+        codes |= set(st["positions"])
+        codes |= {o["code"] for o in todays.get(pf, [])}
+    codes = sorted(c for c in codes if c in bars and c != ETF_CODE)[:PRICE_CHECK_MAX]
+    blocked, unverified = [], 0
+    for c in codes:
+        nb = stock_day_bar(c, day)
+        if not nb:
+            unverified += 1
+            continue
+        yb = bars[c]
+        for k in ("open", "close"):
+            if nb.get(k) and yb.get(k) and abs(yb[k] / nb[k] - 1) * 100 > PRICE_TOL_PCT:
+                blocked.append(c)
+                logger.warning("[투자운영사] 체결가 불일치 %s %s: 야후 %s vs 네이버 %s — 오늘 보류", c, k, yb[k], nb[k])
+                break
+    return blocked, unverified
+
+
+def _save_run_flags(day: str, blocked: list[str], n_fail: int) -> None:
+    from services.profile_service import set_setting_raw
+    try:
+        set_setting_raw("league.run.flags", json.dumps({"date": day, "price_blocked": blocked, "llm_fail": n_fail},
+                                                       ensure_ascii=False))
+    except Exception as e:
+        logger.warning("[투자운영사] 실행 표시 저장 실패: %s", e)
+
+
+def _check_credit() -> None:
+    """자회사 판단용 AI 크레딧(OpenRouter) 잔액을 기록 — 앱 상단 경고용. 실패해도 실행에는 영향 없음."""
+    try:
+        import requests
+        from config.settings import OPENROUTER_API_KEY
+        from services.profile_service import set_setting_raw
+        if not OPENROUTER_API_KEY:
+            return
+        r = requests.get("https://openrouter.ai/api/v1/credits",
+                         headers={"Authorization": f"Bearer {OPENROUTER_API_KEY}"}, timeout=10)
+        d = (r.json() or {}).get("data") or {}
+        total, used = d.get("total_credits"), d.get("total_usage")
+        if total is None or used is None:
+            return
+        set_setting_raw("llm.credit", json.dumps({"provider": "OpenRouter", "remaining": round(float(total) - float(used), 2),
+                                                  "at": datetime.now(_KST).isoformat(timespec="minutes")}))
+    except Exception as e:
+        logger.info("[투자운영사] 크레딧 조회 실패(무시): %s", e)
 
 
 REVIEW_POOL = 12          # 스윙형: 규칙 상위 후보 중 위원회에 올리는 수
@@ -369,9 +486,11 @@ def _plan_strategy(strat, states: dict, ctx: dict, nxt: str) -> str:
     if strat.mode == "slot":
         cands = strat.select(sub) or []
         if strat.uses_llm:                      # 테마: 선정 자체가 하우스 철학을 갖춘 LLM 판단
+            from agents.league_agents import FAILURES
             note = sub.get("llm_note", "")
             orders, n_new = plan_slot(strat, st, ctx, cands)
-            _save_plan(nxt, strat.id, orders, note)
+            bad = FAILURES or note.startswith("파싱 실패")
+            _save_plan(nxt, strat.id, orders, note, status=_fail_status() if bad else None)
             from agents.league_agents import theme_candidates
             rule_cands = theme_candidates(ctx)
         else:
@@ -386,7 +505,7 @@ def _plan_strategy(strat, states: dict, ctx: dict, nxt: str) -> str:
             if rv is None:
                 orders = exits
                 note = _committee_note("", [], [], [], "위원회 응답 해석 실패 — 신규 진입 없음(규칙 청산만 집행)")
-                _save_plan(nxt, strat.id, orders, note, status="parse_fail")
+                _save_plan(nxt, strat.id, orders, note, status=_fail_status())
             else:
                 o, n_new = plan_slot(strat, st, ctx, rv["approve"])
                 sold = {x["code"] for x in o if x["side"] == "sell"}
@@ -412,7 +531,7 @@ def _plan_strategy(strat, states: dict, ctx: dict, nxt: str) -> str:
             if rv is None:
                 orders = _rule_exits(strat, st, ctx["ind"], ctx["day"])
                 note = _committee_note("", [], [], [], "위원회 응답 해석 실패 — 리밸런싱 보류(규칙 청산만 집행)")
-                _save_plan(nxt, strat.id, orders, note, status="parse_fail")
+                _save_plan(nxt, strat.id, orders, note, status=_fail_status())
                 k = 0
             else:
                 orders = plan_monthly(strat, st, ctx, rv["approve"])
@@ -475,7 +594,8 @@ def _parent_follow_orders(day: str, states: dict, bars: dict, fund: dict) -> dic
         qty = int(nav * strat.weight_pct / 100 // o)
         if qty <= 0:
             continue
-        reason = f"[모회사 추천 {r['date']}] {str(r.get('rationale') or '')[:100]}"
+        ver = f" {r['parent_version']}" if r.get("parent_version") else ""
+        reason = f"[모회사{ver} 추천 {r['date']}] {str(r.get('rationale') or '')[:100]}"
         out.append({"code": c, "side": "buy", "qty": qty,
                     "meta": {"stop_price": stop, "target_price": target, "max_hold": strat.max_hold,
                              "stop_pct": None if stop else 15, "reason": reason}})
@@ -522,7 +642,7 @@ def _plan_ai(strat, states: dict, ctx: dict, nxt: str) -> str:
     nav, _ = L.nav_of(st, closes)
     d = decide_ai(ctx, st, nav, perf_line(strat.id))
     if d is None:
-        _save_plan(nxt, strat.id, [], "AI 응답 파싱 실패 — 매매 없음", status="parse_fail")
+        _save_plan(nxt, strat.id, [], "AI 판단 불가 — 매매 없음", status=_fail_status())
         for tw in twin_ids(strat.id):
             _save_plan(nxt, tw, [])
         return "파싱 실패"

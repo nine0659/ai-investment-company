@@ -112,6 +112,27 @@ def fetch_kospi_close(day: str) -> float | None:
     return None
 
 
+def kospi_regime(day: str) -> str | None:
+    """D 기준 시장 국면(코드 규칙, 2026-12-23): 상승 = KOSPI가 60일선 위 + 60거래일 수익률 +5% 이상,
+    하락 = 60일선 아래 + 60거래일 수익률 -5% 이하, 그 밖은 횡보. 실패하면 None(성적표에서 '국면 미상')."""
+    try:
+        import yfinance as yf
+        h = yf.Ticker("^KS11").history(period="1y")
+        h = h[h.index.strftime("%Y-%m-%d") <= day]["Close"].dropna()
+        if len(h) < 61:
+            return None
+        last, ma60, base = float(h.iloc[-1]), float(h.iloc[-60:].mean()), float(h.iloc[-61])
+        r60 = (last / base - 1) * 100
+        if last > ma60 and r60 >= 5:
+            return "상승"
+        if last < ma60 and r60 <= -5:
+            return "하락"
+        return "횡보"
+    except Exception as e:
+        logger.warning("[투자운영사] 시장 국면 계산 실패: %s", e)
+        return None
+
+
 def fetch_base_rate() -> float | None:
     try:
         from clients.official_stats_client import fetch_bis_policy_rates, fetch_ecos

@@ -43,6 +43,9 @@
       </div>
 
       <div x-show="d.run && d.run.status !== 'success'" x-cloak class="text-xs rounded-xl px-3 py-2 bg-amber-900/50 text-amber-200" x-text="runText()"></div>
+      <template x-for="w in d.warnings || []" :key="w">
+        <div class="text-xs rounded-xl px-3 py-2 bg-amber-900/50 text-amber-200" x-text="'⚠️ ' + w"></div>
+      </template>
       <div x-show="loading" id="boot-msg" class="muted text-sm">불러오는 중…</div>
       <div x-show="err" x-cloak class="text-red-400 text-sm" x-text="err"></div>
       <div x-show="!loading && !err && !d.started" x-cloak class="card p-5 text-sm muted"
@@ -81,6 +84,39 @@
             <b x-text="pending().date.slice(5).replace('-', '/')"></b> 시가 체결 예정 주문
             <b x-text="pending().n + '건'"></b>
             <div class="text-[11px] muted mt-1">모의 체결은 장 마감 후 18:05 정산 때 그날 시가로 장부에 반영됩니다. 종목은 각 자회사 '주문' 탭.</div>
+          </div>
+
+          <!-- 그룹 점검: 쏠림 + 월간 점검표 -->
+          <div class="card" x-data="{open:false}">
+            <button type="button" class="w-full px-4 py-3 row text-left" @click="open=!open">
+              <span class="text-sm font-medium">🧭 그룹 점검 <span class="text-[11px] muted font-normal" x-text="'· 시장 국면 ' + (d.regime_today || '미상') + ' · 점검 항목 ' + (d.review || []).filter(r => r.level !== 'green').length + '건'"></span></span>
+              <span class="muted" x-text="open ? '−' : '+'"></span>
+            </button>
+            <div x-show="open" x-cloak class="px-4 pb-4 space-y-3 text-xs">
+              <div>
+                <div class="font-semibold mb-1">월간 점검표 <span class="muted font-normal">(매월 첫 주 확인 · 조치는 회장 판단)</span></div>
+                <div x-show="!(d.review || []).length" class="muted">특이사항 없음</div>
+                <template x-for="(r, n) in d.review || []" :key="n">
+                  <div class="py-1" :class="r.level === 'red' ? 'text-red-300' : r.level === 'green' ? 'text-emerald-300' : 'text-amber-200'">
+                    <b x-text="r.who"></b> — <span x-text="r.text"></span></div>
+                </template>
+              </div>
+              <div x-show="d.group">
+                <div class="font-semibold mb-1">그룹 전체 쏠림 <span class="muted font-normal" x-text="'(8곳 합산 투자 비중 ' + pct0(d.group && d.group.invested_pct) + ')'"></span></div>
+                <template x-for="g in (d.group && d.group.stocks) || []" :key="g.name">
+                  <div class="row py-0.5"><span><span x-text="g.name"></span> <span class="muted" x-text="g.holders.length + '곳'"></span></span><span x-text="pct0(g.pct)"></span></div>
+                </template>
+                <div class="muted mt-2 mb-1">업종</div>
+                <template x-for="g in (d.group && d.group.industries) || []" :key="g.name">
+                  <div class="row py-0.5"><span x-text="g.name"></span><span x-text="pct0(g.pct)"></span></div>
+                </template>
+              </div>
+              <template x-if="(d.amendments || []).length">
+                <div class="muted"><div class="font-semibold text-slate-300 mb-1">기준 변경 이력</div>
+                  <template x-for="a in d.amendments" :key="a.date"><div><span x-text="a.date"></span> · <span x-text="a.what"></span><br><span x-text="'이유: ' + a.why"></span></div></template>
+                </div>
+              </template>
+            </div>
           </div>
 
           <!-- 자회사 목록 -->
@@ -137,7 +173,7 @@
         <div x-show="!(p.recs || []).length" class="px-4 pb-4 text-sm muted">최근 추천 없음</div>
         <template x-for="(r, n) in p.recs || []" :key="n">
           <div class="px-4 py-3 border-t border-white/5 text-sm" x-data="{open:false}" @click="open=!open">
-            <div class="row"><span><b x-text="r.name"></b> <span class="text-[11px] muted" x-text="r.date.slice(5).replace('-', '/')"></span></span>
+            <div class="row"><span><b x-text="r.name"></b> <span class="text-[11px] muted" x-text="r.date.slice(5).replace('-', '/') + (r.parent_version ? ' · ' + r.parent_version : '')"></span></span>
               <span class="text-[11px] muted" x-text="r.result || '추적 중'"></span></div>
             <div class="text-[11px] muted">진입 <span x-text="won(r.entry)"></span> · 목표 <span x-text="won(r.target)"></span> · 손절 <span x-text="won(r.stop)"></span></div>
             <div x-show="open" x-cloak class="text-xs muted mt-1" x-text="r.rationale"></div>
@@ -266,9 +302,18 @@
                  :style="`width:${Math.max(0, Math.min(100, cur.month_pct / cur.monthly_target_pct * 100))}%`"></div></div>
           </div>
           <div class="bg-white/5 rounded-xl p-3 text-xs space-y-1">
+            <div class="font-semibold">시장 국면별 성적</div>
+            <div x-show="!(cur.regimes || []).length" class="muted">국면 기록 쌓이는 중</div>
+            <template x-for="r in cur.regimes || []" :key="r.regime">
+              <div class="row"><span x-text="r.regime + ' ' + r.days + '일'"></span><span :class="cls(r.return_pct)" x-text="pct(r.return_pct, 2)"></span></div>
+            </template>
+            <div class="row pt-1"><span class="muted">AI 판단 불가일</span><span x-text="(cur.fail_days || 0) + '일 (' + pct0(cur.fail_pct) + ')'"></span></div>
+            <div class="row"><span class="muted">무작위 대조군 비교</span><span x-text="(cur.twin_n || 0) + '명 · ' + (cur.twin_window || '')"></span></div>
+          </div>
+          <div class="bg-white/5 rounded-xl p-3 text-xs space-y-1">
             <div class="font-semibold">🎓 검증 판정: <span x-text="cur.graduation"></span></div>
             <div class="muted" x-text="cur.graduation_why.join(' · ') || '기준 충족'"></div>
-            <div class="muted">기준: 청산 <span x-text="d.graduation_rule.min_closed_trades"></span>건(월간형 <span x-text="d.graduation_rule.min_months_monthly"></span>개월) 이상 · 무작위 대조군 <span x-text="d.graduation_rule.beat_twins_share"></span>% 이상 우위 · 최대낙폭 <span x-text="d.graduation_rule.max_mdd_pct"></span>% 이내 · KOSPI·기준금리 초과</div>
+            <div class="muted">기준: 6개월·청산 <span x-text="d.graduation_rule.min_closed_trades"></span>건 이상 · 무작위 대조군 <span x-text="d.graduation_rule.beat_twins_share"></span>% 이상 우위 · 최대낙폭 <span x-text="d.graduation_rule.max_mdd_pct"></span>% 이내·ETF보다 작음 · KOSPI·ETF·기준금리 초과 · 시장 국면 <span x-text="d.graduation_rule.min_regimes || 1"></span>가지 이상 · AI 판단 불가 <span x-text="d.graduation_rule.max_judgment_fail_pct ?? '-'"></span>% 이하 · 1차 통과 뒤 <span x-text="d.graduation_rule.confirm_days || 0"></span>거래일 재확인</div>
           </div>
         </div>
       </div>
@@ -366,6 +411,7 @@ function app() {
       return `⚠️ ${r.date} 정산이 정상 완료되지 않았습니다 — ${r.detail || r.status} (19:20·21:20 자동 재시도)`;
     },
     pct(x, nd = 1) { return x == null ? '-' : (x > 0 ? '+' : '') + x.toFixed(nd) + '%'; },
+    pct0(x) { return x == null ? '-' : x.toFixed(0) + '%'; },
     won(x, sign = false) {
       if (x == null) return '-';
       const s = sign ? (x > 0 ? '+' : x < 0 ? '-' : '') : (x < 0 ? '-' : ''); const a = Math.abs(x);

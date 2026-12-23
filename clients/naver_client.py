@@ -54,6 +54,18 @@ def stock_quote(code: str) -> dict:
             "time": j.get("localTradedAt", "")}
 
 
+def stock_day_bar(code: str, day: str) -> dict | None:
+    """종목의 특정 날짜 일봉 {open, high, low, close} — 모의 체결가 교차 확인용(2026-12-23). 없거나 실패하면 None."""
+    j = _get(f"https://m.stock.naver.com/api/stock/{code}/price?pageSize=5&page=1")
+    for row in j or []:
+        if str(row.get("localTradedAt", ""))[:10] != day:
+            continue
+        bar = {"open": num(row.get("openPrice")), "high": num(row.get("highPrice")),
+               "low": num(row.get("lowPrice")), "close": num(row.get("closePrice"))}
+        return bar if bar["close"] else None
+    return None
+
+
 def fx_usdkrw(n: int = 3) -> list[dict]:
     """원/달러 일별(최신순). [{date, close, change_pct}]"""
     j = _get("https://m.stock.naver.com/front-api/marketIndex/prices"

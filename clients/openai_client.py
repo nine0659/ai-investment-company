@@ -87,6 +87,18 @@ def chat(
         return resp.choices[0].message.content.strip()
 
 
+def chat_pinned(system: str, user: str, model: str, max_tokens: int = 2000, temperature: float = 0.3) -> str:
+    """정해진 모델 하나로만 호출(다른 모델로 넘기지 않음). "제공자/모델"이면 OpenRouter, 아니면 OpenAI.
+    실패는 예외로 올린다 — 호출부가 '판단 불가'로 기록한다(AI 투자운영사, 2026-12-23)."""
+    client = get_fallback_client() if "/" in model else get_client()
+    if client is None:
+        raise RuntimeError(f"{model} 호출용 API 키 없음")
+    resp = client.chat.completions.create(
+        model=model, messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+        max_tokens=max_tokens, temperature=temperature)
+    return (resp.choices[0].message.content or "").strip()
+
+
 def chat_vision(system: str, user_text: str, image_b64: str, mime: str = "image/jpeg",
                 max_tokens: int = 1200) -> str:
     """이미지 + 텍스트 → 텍스트. 주 모델(OpenAI) 실패 시 OpenRouter(비전 지원 모델)로 폴백.

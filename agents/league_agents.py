@@ -101,13 +101,31 @@ _RULE = ("주어진 데이터에 없는 수치를 만들지 마십시오. 표에
          "회사의 사업 내용·제품·업종을 표의 '업종' 칸이나 주어진 자료에 없는 것으로 지어내지 마십시오(모르면 쓰지 않는다).")
 
 
+FAILURES: list[str] = []   # 이번 판단 중 AI 호출 실패 기록 — 엔진이 전략마다 비우고 '판단 불가'를 구분한다
+
+
+def league_model() -> str:
+    from config.settings import LEAGUE_MODEL
+    return LEAGUE_MODEL
+
+
+def _pinned(system: str, user: str, max_tokens: int = 1500) -> str:
+    from clients.openai_client import chat_pinned
+    return chat_pinned(system, user, league_model(), max_tokens=max_tokens)
+
+
 def _call(llm, system: str, user: str):
+    """자회사 판단은 고정 모델 하나로만(2026-12-23). 실패하면 다른 모델로 넘기지 않고 빈 응답 + FAILURES 기록."""
     if llm is None:
-        from clients.openai_client import chat as llm
+        llm = _pinned
     try:
-        return llm(system, user, max_tokens=1500)
+        out = llm(system, user, max_tokens=1500)
+        if not out:
+            FAILURES.append("빈 응답")
+        return out
     except Exception as e:
-        logger.warning("[투자운영사·LLM] 호출 실패: %s", e)
+        FAILURES.append(f"{type(e).__name__}: {str(e)[:120]}")
+        logger.warning("[투자운영사·LLM] 호출 실패(판단 불가로 기록): %s", e)
         return ""
 
 

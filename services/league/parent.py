@@ -36,10 +36,15 @@ def _q(sql: str, params: dict) -> list:
 
 def recommendations(day: str, days: int = 30) -> list[dict]:
     since = (_date.fromisoformat(day) - timedelta(days=days)).isoformat()
-    rows = _q("SELECT date, code, name, entry_price, stop_price, target_price, rationale, result, conviction "
-              "FROM stock_recommendations WHERE date > :s AND date <= :d ORDER BY date DESC, id DESC",
-              {"s": since, "d": day})
-    keys = ("date", "code", "name", "entry", "stop", "target", "rationale", "result", "conviction")
+    sql = ("SELECT date, code, name, entry_price, stop_price, target_price, rationale, result, conviction{v} "
+           "FROM stock_recommendations WHERE date > :s AND date <= :d ORDER BY date DESC, id DESC")
+    keys = ("date", "code", "name", "entry", "stop", "target", "rationale", "result", "conviction", "parent_version")
+    try:                                     # parent_version 컬럼(2026-12-23)이 아직 없으면 없이 읽는다
+        from db.database import get_conn
+        with get_conn() as conn:
+            rows = conn.execute(text(sql.format(v=", parent_version")), {"s": since, "d": day}).fetchall()
+    except Exception:
+        rows = _q(sql.format(v=""), {"s": since, "d": day})
     return [dict(zip(keys, r)) for r in rows]
 
 

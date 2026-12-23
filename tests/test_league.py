@@ -202,6 +202,7 @@ def league_db(monkeypatch):
             for t in tables:
                 conn.execute(text(f"DELETE FROM {t}"))
             conn.execute(text("DELETE FROM system_settings WHERE key=:k"), {"k": E.CONFIG_KEY})
+            conn.execute(text("DELETE FROM system_settings WHERE key LIKE 'league.%' OR key='llm.credit'"))
             conn.execute(text("DELETE FROM universe_screen_daily WHERE date='2026-12-14'"))
             conn.execute(text("DELETE FROM industry_daily WHERE date='2026-12-14'"))
     clean()
@@ -214,6 +215,9 @@ def league_db(monkeypatch):
                          {"c": c, "n": f"종목{i}", "m": 5000 + i * 100, "per": 5 + i % 10, "s": i % 4})
     monkeypatch.setattr(M, "fetch_kospi_close", lambda day: 2500.0 if day == DAYS[0] else 2525.0)
     monkeypatch.setattr(M, "fetch_base_rate", lambda: 2.5)
+    monkeypatch.setattr(M, "kospi_regime", lambda day: "횡보")
+    monkeypatch.setattr(E, "_check_credit", lambda: None)
+    monkeypatch.setattr("clients.naver_client.stock_day_bar", lambda code, day: None)
     yield E
     clean()
 
@@ -564,3 +568,139 @@ def test_parent_view_endpoint(monkeypatch):
     assert r.status_code == 200, r.text
     j = r.json()
     assert {"briefing", "recs", "jobs", "muted"} <= set(j)
+
+
+
+# ── 2026-12-23 그룹 보완 8가지 ──────────────────────────────────
+
+def test_amend_config_keeps_books_and_moves_twin_window(league_db):
+    """기록을 지우지 않고 설정만 개정: 쌍둥이 100명·95%·재확인·국면, 개정 전 설정 보관, 비교 구간 시작일 기록."""
+    E = league_db
+    from db.database import get_conn
+    old = {"version": E.LEAGUE_VERSION, "start_date": "2026-12-18", "capital": E.CAPITAL, "n_twins": 10,
+           "graduation": {"beat_twins_share": 90, "max_mdd_pct": -20}}
+    with get_conn() as conn:
+        conn.execute(text("INSERT INTO system_settings (key, value) VALUES (:k, :v)"), {"k": E.CONFIG_KEY, "v": json.dumps(old)})
+        conn.execute(text("INSERT INTO ai_inv_nav (date, portfolio, nav, cash, positions_json) "
+                          "VALUES ('2026-12-21','pullback',10100000,0,'{}')"))
+    new = E.amend_config(old, "2026-12-23", "2026-12-24")
+    assert new["n_twins"] == 100 and new["twin_window_from"] == "2026-12-24"
+    assert new["graduation"]["beat_twins_share"] == 95 and new["graduation"]["confirm_days"] == 63
+    assert new["graduation"]["max_mdd_pct"] == -20 and new["amendments"][-1]["why"]
+    with get_conn() as conn:
+        assert conn.execute(text("SELECT count(*) FROM ai_inv_nav WHERE portfolio='pullback'")).scalar() == 1   # 장부 유지
+        assert json.loads(conn.execute(text("SELECT value FROM system_settings WHERE key='league.config.before.2026-12-23'")).scalar())["n_twins"] == 10
+    assert E.amend_config(E.load_config(), "2026-12-24", "2026-12-28")["twin_window_from"] == "2026-12-24"   # 한 번만
+
+
+def test_twin_compare_uses_same_window(monkeypatch):
+    from services.league import report as R
+    data = {"x": [("2026-12-21", 11_000_000.0), ("2026-12-24", 11_000_000.0), ("2026-12-28", 11_550_000.0)]}
+    for j in range(100):
+        data[f"x~r{j:02d}"] = ([("2026-12-21", 10_000_000.0)] if j < 10 else []) + \
+            [("2026-12-24", 10_000_000.0), ("2026-12-28", 10_000_000.0 * (1 + j / 1000))]
+    monkeypatch.setattr(R, "series", lambda pf, until=None: data.get(pf, []))
+    cfg = {"capital": 10_000_000, "n_twins": 100, "twin_window_from": "2026-12-24"}
+    tw, mine, label = R.twin_compare("x", cfg, "2026-12-28", data["x"])
+    assert len(tw) == 100 and label.startswith("2026-12-24")
+    assert abs(mine - 5.0) < 1e-6            # 12/21부터의 +10%가 아니라 구간 수익률 +5%로 비교
+
+
+def test_graduation_needs_confirmation_and_regimes():
+    from services.league import report as R
+    cfg = {"graduation": {"min_closed_trades": 1, "min_months_monthly": 0, "min_months_all": 0, "beat_twins_share": 95,
+                          "max_mdd_pct": -20, "beat_kospi_and_rate": True, "beat_etf": True, "mdd_not_worse_than_etf": True,
+                          "confirm_days": 3, "min_regimes": 2, "regime_min_days": 2, "max_judgment_fail_pct": 5}}
+    inv = {"id": "x", "sc": {"mode": "slot"}, "days": 200, "ex": {"closed": 40}, "twin_beat_pct": 97,
+           "stats": {"return_pct": 20, "mdd_pct": -5}, "fail_pct": 0,
+           "regimes": [{"regime": "상승", "days": 5, "return_pct": 9}], "dates": ["d1", "d2", "d3", "d4", "d5"]}
+    etf = {"return_pct": 5, "mdd_pct": -10}
+    v, why = R.graduation(inv, cfg, 3, 2, etf, {})
+    assert v == "미달" and any("국면" in w for w in why)          # 한 국면만 겪음
+    inv["regimes"].append({"regime": "하락", "days": 3, "return_pct": 1})
+    assert R.graduation(inv, cfg, 3, 2, etf, {})[0] == "재확인 중"
+    assert R.graduation(inv, cfg, 3, 2, etf, {"x": "d2"})[0] == "통과"         # d3·d4·d5 = 3거래일 계속 통과
+    inv["fail_pct"] = 8
+    assert R.graduation(inv, cfg, 3, 2, etf, {"x": "d2"})[0] == "미달"
+
+
+def test_regime_returns():
+    from services.league import report as R
+    R._REGIME_CACHE = {"a": "상승", "b": "상승", "c": "하락"}
+    try:
+        out = R.regime_returns([("a", 10_100_000.0), ("b", 10_201_000.0), ("c", 9_690_950.0)], 10_000_000, "c")
+    finally:
+        R._REGIME_CACHE = None
+    up = next(r for r in out if r["regime"] == "상승")
+    dn = next(r for r in out if r["regime"] == "하락")
+    assert up["days"] == 2 and abs(up["return_pct"] - 2.01) < 1e-6 and abs(dn["return_pct"] + 5.0) < 1e-6
+
+
+def test_llm_failure_is_judgment_fail_not_hold(league_db):
+    """AI 호출이 실패한 날은 '관망'이 아니라 llm_fail(판단 불가)로 기록된다."""
+    E = league_db
+    from db.database import get_conn
+
+    def boom(s, u, max_tokens=0):
+        raise RuntimeError("크레딧 소진")
+    E.run_daily(DAYS[0], fetcher=_fetcher({}), llm=boom)
+    with get_conn() as conn:
+        st = dict(conn.execute(text("SELECT portfolio, status FROM ai_inv_decisions WHERE date=:d AND portfolio IN ('ai','pullback','theme')"),
+                               {"d": DAYS[1]}).fetchall())
+    assert st["ai"] == "llm_fail" and st["pullback"] == "llm_fail" and st["theme"] == "llm_fail"
+    from services.league.report import judgment_fail_days
+    assert judgment_fail_days("ai") == 1
+
+
+def test_pinned_model_never_falls_back(monkeypatch):
+    import clients.openai_client as C
+    calls = []
+
+    class _Cli:
+        def __init__(self, name):
+            self.chat = type("x", (), {"completions": type("y", (), {"create": staticmethod(
+                lambda **k: calls.append((name, k["model"])) or (_ for _ in ()).throw(RuntimeError("down")))})})
+    monkeypatch.setattr(C, "get_client", lambda: _Cli("openai"))
+    monkeypatch.setattr(C, "get_fallback_client", lambda: _Cli("openrouter"))
+    import pytest
+    with pytest.raises(RuntimeError):
+        C.chat_pinned("s", "u", "openai/gpt-4.1-mini")
+    assert calls == [("openrouter", "openai/gpt-4.1-mini")]          # 한 곳만, 다른 모델로 안 넘어감
+
+
+def test_price_cross_check_blocks_mismatch(monkeypatch):
+    from services.league import engine as E
+    bars = {"A": {"open": 100, "close": 101}, "B": {"open": 100, "close": 101}, "C": {"open": 50, "close": 50}}
+    naver = {"A": {"open": 100.5, "close": 101}, "B": {"open": 110, "close": 101}}
+    monkeypatch.setattr("clients.naver_client.stock_day_bar", lambda c, d: naver.get(c))
+    states = {"pullback": {"positions": {"A": {}}}, "pullback~r00": {"positions": {"C": {}}}}
+    blocked, unverified = E._cross_check_prices(bars, states, {"pullback": [{"code": "B"}]}, "d")
+    assert blocked == ["B"] and unverified == 0                     # 쌍둥이 보유(C)는 대조하지 않는다
+
+
+def test_recommendation_saves_parent_version():
+    from db.database import get_conn, init_db
+    from services.recommendation_service import save_recommendations
+    from config.settings import PARENT_VERSION
+    init_db()
+    save_recommendations("2026-12-23", [{"code": "000270", "name": "기아", "entry_price": 1, "stop_price": 1,
+                                         "target_price": 2, "rationale": "x"}])
+    with get_conn() as conn:
+        v = conn.execute(text("SELECT parent_version FROM stock_recommendations WHERE date='2026-12-23' AND code='000270'")).scalar()
+        conn.execute(text("DELETE FROM stock_recommendations WHERE date='2026-12-23'"))
+    assert v == PARENT_VERSION
+
+
+def test_group_exposure_and_review(monkeypatch):
+    from services.league import report as R
+    monkeypatch.setattr(R, "_industries", lambda codes: {"A": "자동차", "B": "은행"})
+    invs = [{"name": "갑", "nav": 10_000_000, "holdings": [{"code": "A", "name": "기아", "value": 4_000_000}],
+             "mdd_pct": -22, "days": 10, "twin_beat_pct": 50, "fail_pct": 0, "fail_days": 0, "graduation": "표본 부족", "graduation_why": []},
+            {"name": "을", "nav": 10_000_000, "holdings": [{"code": "A", "name": "기아", "value": 1_000_000},
+                                                          {"code": "B", "name": "KB금융", "value": 1_000_000}],
+             "mdd_pct": -3, "days": 10, "twin_beat_pct": 50, "fail_pct": 0, "fail_days": 0, "graduation": "표본 부족", "graduation_why": []}]
+    g = R.group_exposure(invs)
+    assert g["stocks"][0]["name"] == "기아" and abs(g["stocks"][0]["pct"] - 25) < 1e-9 and len(g["stocks"][0]["holders"]) == 2
+    rv = R.review_items(invs, g, {"graduation": {"max_mdd_pct": -20, "max_judgment_fail_pct": 5}})
+    texts = " ".join(r["text"] for r in rv)
+    assert "퇴출 기준 도달" in texts and "기아 쏠림" in texts
