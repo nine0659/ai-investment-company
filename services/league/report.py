@@ -623,7 +623,9 @@ def _snapshot(cfg: dict, day: str) -> dict:
 
 
 def group_exposure(invs: list[dict]) -> dict:
-    """자회사 8곳 보유를 합친 그룹 전체 종목·업종 비중(2026-12-23). 여러 방식을 함께 따라 할 때의 쏠림 확인용."""
+    """자회사 8곳이 함께 고른 종목·업종 현황(참고 정보, 경고·조정 없음 — 자회사 판단 존중, 2026-12-23).
+    여러 자회사가 각자 판단으로 같은 종목을 고른 것은 '독립된 판단의 일치'로 읽고, 실전 단계에서 사용자 실계좌의
+    합산 비중을 볼 때 쓴다."""
     total = sum(i["nav"] for i in invs) or 1
     by: dict[str, dict] = {}
     for i in invs:
@@ -670,12 +672,9 @@ def review_items(invs: list[dict], group: dict, cfg: dict) -> list[dict]:
             out.append({"level": "amber", "who": i["name"], "text": f"AI 판단 불가 잦음 — {i['fail_days']}일({i['fail_pct']:.0f}%)"})
         if i["graduation"] in ("재확인 중", "통과"):
             out.append({"level": "green", "who": i["name"], "text": f"졸업 {i['graduation']} — " + "; ".join(i["graduation_why"])})
-    for st in group["stocks"]:
-        if st["pct"] >= 15:
-            out.append({"level": "amber", "who": "그룹 전체", "text": f"{st['name']} 쏠림 {st['pct']:.0f}% ({len(st['holders'])}곳 보유)"})
-    for ind in group["industries"]:
-        if ind["pct"] >= 35 and ind["name"] != "업종 미상":
-            out.append({"level": "amber", "who": "그룹 전체", "text": f"{ind['name']} 업종 쏠림 {ind['pct']:.0f}%"})
+    # 그룹 전체 종목·업종 비중은 경고하지 않는다(2026-12-23 사용자 결정): 종목 선택·비중은 각 자회사의 권한이고,
+    # 서로 다른 판단이 같은 종목에 모이는 것은 정상(오히려 참고 정보). 합산 비중 한도는 실전 단계에서
+    # '사용자 실계좌'에 거는 것이지 자회사에 거는 것이 아니다.
     return out
 
 

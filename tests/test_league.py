@@ -703,4 +703,4 @@ def test_group_exposure_and_review(monkeypatch):
     assert g["stocks"][0]["name"] == "기아" and abs(g["stocks"][0]["pct"] - 25) < 1e-9 and len(g["stocks"][0]["holders"]) == 2
     rv = R.review_items(invs, g, {"graduation": {"max_mdd_pct": -20, "max_judgment_fail_pct": 5}})
     texts = " ".join(r["text"] for r in rv)
-    assert "퇴출 기준 도달" in texts and "기아 쏠림" in texts
+    assert "퇴출 기준 도달" in texts and "쏠림" not in texts          # 그룹 합산 비중은 경고하지 않는다(자회사 판단 존중)

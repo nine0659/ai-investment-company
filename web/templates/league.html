@@ -102,11 +102,12 @@
                 </template>
               </div>
               <div x-show="d.group">
-                <div class="font-semibold mb-1">그룹 전체 쏠림 <span class="muted font-normal" x-text="'(8곳 합산 투자 비중 ' + pct0(d.group && d.group.invested_pct) + ')'"></span></div>
-                <template x-for="g in (d.group && d.group.stocks) || []" :key="g.name">
-                  <div class="row py-0.5"><span><span x-text="g.name"></span> <span class="muted" x-text="g.holders.length + '곳'"></span></span><span x-text="pct0(g.pct)"></span></div>
+                <div class="font-semibold mb-1">여러 자회사가 함께 고른 종목 <span class="muted font-normal">(참고 · 투자 판단은 각 자회사 몫)</span></div>
+                <div x-show="!((d.group && d.group.stocks) || []).filter(g => g.holders.length > 1).length" class="muted">겹치는 종목 없음</div>
+                <template x-for="g in ((d.group && d.group.stocks) || []).filter(g => g.holders.length > 1)" :key="g.name">
+                  <div class="py-0.5"><span x-text="g.name"></span> <span class="muted" x-text="'· ' + g.holders.join(', ')"></span></div>
                 </template>
-                <div class="muted mt-2 mb-1">업종</div>
+                <div class="muted mt-2 mb-1" x-text="'8곳 합산 업종 구성 (투자 비중 ' + pct0(d.group && d.group.invested_pct) + ')'"></div>
                 <template x-for="g in (d.group && d.group.industries) || []" :key="g.name">
                   <div class="row py-0.5"><span x-text="g.name"></span><span x-text="pct0(g.pct)"></span></div>
                 </template>
