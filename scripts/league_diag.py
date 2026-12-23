@@ -22,7 +22,7 @@ with get_conn() as c:
     print("  주문 기록 수(전체/새 쌍둥이 r10~):",
           c.execute(text("SELECT count(*) FROM ai_inv_decisions WHERE date=:d"), {"d": nxt}).scalar(),
           c.execute(text("SELECT count(*) FROM ai_inv_decisions WHERE date=:d AND portfolio LIKE '%~r%' "
-                         "AND CAST(substr(portfolio, length(portfolio)-1, 2) AS INTEGER) >= 10"), {"d": nxt}).scalar())
+                         "AND portfolio NOT LIKE '%~rule' AND CAST(substr(portfolio, length(portfolio)-1, 2) AS INTEGER) >= 10"), {"d": nxt}).scalar())
     print("  모델:", c.execute(text("SELECT model, count(*) FROM ai_inv_decisions WHERE date=:d GROUP BY model"), {"d": nxt}).fetchall())
     print("  본 투자자 상태:", c.execute(text("SELECT portfolio, status, substr(orders_json,1,120) FROM ai_inv_decisions "
                                        "WHERE date=:d AND portfolio NOT LIKE '%~%' ORDER BY portfolio"), {"d": nxt}).fetchall())
@@ -31,6 +31,19 @@ with get_conn() as c:
 
 from clients.naver_client import stock_day_bar
 print("네이버 일봉 시험(005930, 12/23):", stock_day_bar("005930", "2026-12-23"))
+import yfinance as yf
+for code in ("033240", "295310", "494120"):
+    nb = stock_day_bar(code, "2026-12-23")
+    yb = None
+    for suf in (".KS", ".KQ"):
+        h = yf.Ticker(code + suf).history(start="2026-12-22", end="2026-12-25", auto_adjust=False)
+        if len(h):
+            yb = {k: round(float(h[k].iloc[-1]), 1) for k in ("Open", "High", "Low", "Close")} | {"date": str(h.index[-1])[:10], "suf": suf}
+            break
+    print("보류 종목", code, "네이버", nb, "야후", yb)
+with get_conn() as c:
+    print("  보류 종목 보유/주문:", c.execute(text("SELECT portfolio, positions_json FROM ai_inv_nav WHERE date='2026-12-23' AND portfolio NOT LIKE '%~%' "
+                                          "AND (positions_json LIKE '%033240%' OR positions_json LIKE '%295310%' OR positions_json LIKE '%494120%')")).fetchall())
 
 from services.league.report import cached_snapshot, refresh_cache
 t = time.time(); refresh_cache(); print(f"화면 캐시 갱신: {time.time()-t:.1f}s")
