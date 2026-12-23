@@ -136,20 +136,90 @@ def investor_summary(sid: str, cfg: dict, day: str, bench: list) -> dict | None:
     for m in (tgt, 5.0, 10.0, 20.0):
         hit = next(((dd, k + 1) for k, (dd, n) in enumerate(s) if (n / cap - 1) * 100 >= m), None)
         milestones.append((m, hit))
-    twins = [stats([n for _, n in series(f"{sid}~r{j:02d}", day)], cap, rf) for j in range(cfg.get("n_twins", 10))]
-    tw = sorted(t["return_pct"] for t in twins if t)
-    beat = sum(1 for r in tw if st["return_pct"] > r)
+    tw, my_cmp, window = twin_compare(sid, cfg, day, s)
+    beat = sum(1 for r in tw if my_cmp > r)
     ex = execution_stats(sid, day)
+    fail_days = judgment_fail_days(sid)
     out = {"id": sid, "name": sc["name"], "sc": sc, "nav": nav, "days": tdays, "stats": st,
            "cum_amt": nav - cap, "today_amt": nav - (navs[-2] if len(navs) > 1 else cap),
            "week_amt": nav - _nav_before(s, week_start, cap), "month_amt": nav - month_base,
            "month_pct": (nav / month_base - 1) * 100, "monthly_target_pct": tgt,
            "target_cum_pct": target_cum, "milestones": milestones,
            "twins": tw, "twin_beat_pct": beat / len(tw) * 100 if tw else None,
-           "twin_median": tw[len(tw) // 2] if tw else None, "ex": ex,
+           "twin_median": tw[len(tw) // 2] if tw else None, "twin_window": window, "twin_n": len(tw), "ex": ex,
+           "fail_days": fail_days, "fail_pct": fail_days / tdays * 100 if tdays else 0.0,
+           "regimes": regime_returns(s, cap, day),
            "positions": json.loads(_last_positions(sid, day) or "{}")}
     out["unrealized"] = out["cum_amt"] - ex["realized"]
+    out["dates"] = [d for d, _ in s]
     return out
+
+
+def _window_return(s: list[tuple[str, float]], start: str, cap: float) -> float | None:
+    inside = [n for d, n in s if d >= start]
+    if not inside:
+        return None
+    return (inside[-1] / _nav_before(s, start, cap) - 1) * 100
+
+
+def twin_compare(sid: str, cfg: dict, day: str, s: list) -> tuple[list[float], float, str]:
+    """(쌍둥이 수익률들, 비교할 본인 수익률, 구간 라벨). 2026-12-23 쌍둥이를 10→100명으로 늘리며 기존 장부는 유지했으므로
+    새 쌍둥이가 생긴 날(twin_window_from)부터 같은 구간끼리만 비교한다. 그 전까지는 처음 10명과 전체 기간 비교."""
+    from services.league.engine import LEGACY_TWINS
+    cap = float(cfg["capital"])
+    w = cfg.get("twin_window_from")
+    if w and w <= day:
+        mine = _window_return(s, w, cap)
+        if mine is not None:
+            tw = sorted(r for r in (_window_return(series(f"{sid}~r{j:02d}", day), w, cap)
+                                    for j in range(cfg.get("n_twins", LEGACY_TWINS))) if r is not None)
+            return tw, mine, f"{w}부터"
+    n = LEGACY_TWINS if w else cfg.get("n_twins", LEGACY_TWINS)
+    tw = sorted(t["return_pct"] for t in (stats([x for _, x in series(f"{sid}~r{j:02d}", day)], cap) for j in range(n)) if t)
+    return tw, (s[-1][1] / cap - 1) * 100 if s else 0.0, "전체 기간"
+
+
+def judgment_fail_days(pf: str) -> int:
+    """AI 판단 불가(호출 실패·응답 해석 실패)로 기록된 날 수 — 관망과 구분해 성적표에 표시(2026-12-23)."""
+    try:
+        with _conn() as conn:
+            return int(conn.execute(text("SELECT count(*) FROM ai_inv_decisions WHERE portfolio=:p "
+                                         "AND status IN ('llm_fail','parse_fail')"), {"p": pf}).scalar() or 0)
+    except Exception:
+        return 0
+
+
+_REGIME_CACHE: dict | None = None
+
+
+def _regimes(day: str) -> dict[str, str]:
+    global _REGIME_CACHE
+    if _REGIME_CACHE is not None:
+        return _REGIME_CACHE
+    try:
+        with _conn() as conn:
+            rows = conn.execute(text("SELECT date, regime FROM ai_inv_benchmarks WHERE date<=:d AND regime IS NOT NULL"),
+                                {"d": day}).fetchall()
+        return {d: g for d, g in rows}
+    except Exception:
+        return {}
+
+
+def regime_returns(s: list[tuple[str, float]], cap: float, day: str) -> list[dict]:
+    """시장 국면(상승·횡보·하락)별 운용일 수와 그 날들만 이어 붙인 수익률(2026-12-23)."""
+    rg = _regimes(day)
+    acc: dict[str, list] = {}
+    prev = cap
+    for d, n in s:
+        g = rg.get(d)
+        if g:
+            a = acc.setdefault(g, [0, 1.0])
+            a[0] += 1
+            a[1] *= n / prev if prev else 1.0
+        prev = n
+    order = {"상승": 0, "횡보": 1, "하락": 2}
+    return [{"regime": g, "days": a[0], "return_pct": (a[1] - 1) * 100}
+            for g, a in sorted(acc.items(), key=lambda kv: order.get(kv[0], 9))]
 
 
 def _last_positions(pf: str, day: str) -> str | None:
@@ -158,8 +228,56 @@ def _last_positions(pf: str, day: str) -> str | None:
                                  "ORDER BY date DESC LIMIT 1"), {"p": pf, "d": day}).scalar()
 
 
-def graduation(inv: dict, cfg: dict, kospi_pct, rate_pct, etf: dict | None = None) -> tuple[str, list[str]]:
-    """(판정, 근거). 판정: 표본 부족 | 통과 | 미달. etf = KOSPI200 ETF 단순보유 stats."""
+GRAD_TRACK_KEY = "league.grad.track"
+
+
+def _grad_track() -> dict:
+    try:
+        with _conn() as conn:
+            raw = conn.execute(text("SELECT value FROM system_settings WHERE key=:k"), {"k": GRAD_TRACK_KEY}).scalar()
+        return json.loads(raw) if raw else {}
+    except Exception:
+        return {}
+
+
+def graduation(inv: dict, cfg: dict, kospi_pct, rate_pct, etf: dict | None = None,
+               track: dict | None = None) -> tuple[str, list[str]]:
+    """(판정, 근거). 판정: 표본 부족 | 미달 | 재확인 중 | 통과. etf = KOSPI200 ETF 단순보유 stats.
+    track이 주어지면 1차 통과 뒤 confirm_days 동안 계속 통과해야 '통과'(2026-12-23)."""
+    verdict, why = _graduation_base(inv, cfg, kospi_pct, rate_pct, etf)
+    need = cfg["graduation"].get("confirm_days")
+    if verdict != "통과" or track is None or not need:
+        return verdict, why
+    first = track.get(inv["id"])
+    done = sum(1 for d in inv.get("dates", []) if first and d > first)
+    if not first or done < need:
+        return "재확인 중", [f"1차 통과 {first or '오늘'} — 재확인 {done}/{need}거래일 (이 기간에도 계속 통과해야 졸업)"]
+    return "통과", [f"1차 통과 {first} 이후 {done}거래일 계속 통과"]
+
+
+def update_graduation_tracking(day: str) -> dict:
+    """정산 직후 호출: 1차 통과일을 기록하고, 기준에서 떨어지면 지운다(재확인 기간 처음부터 다시)."""
+    from services.profile_service import set_setting_raw
+    cfg, bench = _load(day)
+    if not cfg:
+        return {}
+    kospi, rate, _ = _bench_pcts(cfg, bench, day)
+    etf = _etf_stats(cfg, day)
+    track = _grad_track()
+    for st in STRATEGIES:
+        inv = investor_summary(st.id, cfg, day, bench)
+        if not inv:
+            continue
+        ok = _graduation_base(inv, cfg, kospi, rate, etf)[0] == "통과"
+        if ok and not track.get(st.id):
+            track[st.id] = day
+        elif not ok:
+            track.pop(st.id, None)
+    set_setting_raw(GRAD_TRACK_KEY, json.dumps(track))
+    return track
+
+
+def _graduation_base(inv: dict, cfg: dict, kospi_pct, rate_pct, etf: dict | None = None) -> tuple[str, list[str]]:
     g = cfg["graduation"]
     why = []
     monthly = inv["sc"]["mode"] == "monthly"
@@ -190,6 +308,14 @@ def graduation(inv: dict, cfg: dict, kospi_pct, rate_pct, etf: dict | None = Non
     if g.get("mdd_not_worse_than_etf") and etf and inv["stats"]["mdd_pct"] < etf.get("mdd_pct", 0):
         ok = False
         why.append(f"최대낙폭이 ETF({etf['mdd_pct']:.1f}%)보다 큼")
+    if g.get("min_regimes"):
+        seen = [r["regime"] for r in inv.get("regimes", []) if r["days"] >= g.get("regime_min_days", 20)]
+        if len(seen) < g["min_regimes"]:
+            ok = False
+            why.append(f"겪은 시장 국면 {len(seen)}가지({', '.join(seen) or '없음'}) < {g['min_regimes']}가지")
+    if g.get("max_judgment_fail_pct") is not None and inv.get("fail_pct", 0) > g["max_judgment_fail_pct"]:
+        ok = False
+        why.append(f"AI 판단 불가일 {inv['fail_pct']:.1f}% (한도 {g['max_judgment_fail_pct']}%)")
     return ("통과" if ok else "미달"), why
 
 
@@ -290,8 +416,8 @@ def daily_report(day: str) -> str:
     any_plan = False
     for pf, oj, note, status in plans:
         orders = json.loads(oj or "[]")
-        if status == "parse_fail":
-            L.append(f"• [{sname.get(pf, pf)}] AI 응답 해석 실패 → 매매 없음")
+        if status in ("parse_fail", "llm_fail"):
+            L.append(f"• [{sname.get(pf, pf)}] AI 판단 불가 → 매매 없음")
             any_plan = True
             continue
         if not orders:
@@ -433,8 +559,9 @@ def _snapshot(cfg: dict, day: str) -> dict:
     kospi_line = {d: (k / k_base - 1) * 100 for d, k, _ in bench if k and k_base}
     out_invs = []
     etf_st = _etf_stats(cfg, day)
+    track = _grad_track()
     for i in sorted(invs, key=lambda x: -x["stats"]["return_pct"]):
-        verdict, why = graduation(i, cfg, kospi, rate, etf_st)
+        verdict, why = graduation(i, cfg, kospi, rate, etf_st, track)
         nav = i["nav"]
         holdings = []
         for c, p in sorted(i["positions"].items(), key=lambda kv: -kv[1]["qty"] * (kv[1].get("last") or 0)):
@@ -451,6 +578,7 @@ def _snapshot(cfg: dict, day: str) -> dict:
                 "reason": p.get("reason", "")})
         s = series(i["id"], day)
         twin_series = [series(f"{i['id']}~r{j:02d}", day) for j in range(cfg.get("n_twins", 10))]
+        twin_series = [ts for ts in twin_series if ts and ts[0][0] <= s[0][0]] or twin_series   # 처음부터 있던 쌍둥이로 중앙값선
         rule_s = dict(series(f"{i['id']}~rule", day))
         twin_med = []
         for k, (d, _) in enumerate(s):
@@ -465,6 +593,8 @@ def _snapshot(cfg: dict, day: str) -> dict:
             "cash": round(nav - sum(h["value"] for h in holdings)),
             "mdd_pct": i["stats"]["mdd_pct"], "sharpe": i["stats"]["sharpe"],
             "twin_beat_pct": i["twin_beat_pct"], "twin_median": i["twin_median"],
+            "twin_window": i["twin_window"], "twin_n": i["twin_n"],
+            "fail_days": i["fail_days"], "fail_pct": i["fail_pct"], "regimes": i["regimes"],
             "milestones": [{"pct": m, "date": h[0] if h else None, "days": h[1] if h else None} for m, h in i["milestones"]],
             "exec": {k: v for k, v in i["ex"].items()}, "graduation": verdict, "graduation_why": why,
             "holdings": holdings,
@@ -483,10 +613,70 @@ def _snapshot(cfg: dict, day: str) -> dict:
                             for d, pf, oj, note, st in plans if pf == i["id"]],
             "committee": _committee_view(committee.get(i["id"]), nm),
         })
+    group = group_exposure(out_invs)
     return {"started": True, "run": last_run(), "day": day, "start_date": cfg["start_date"], "capital": cfg["capital"],
             "costs": cfg["costs"], "graduation_rule": cfg["graduation"],
             "bench": {"kospi_pct": kospi, "rate_pct": rate, "etf_pct": etf_pct},
+            "regime_today": _regimes(day).get(day), "amendments": cfg.get("amendments", []),
+            "group": group, "review": review_items(out_invs, group, cfg),
             "investors": out_invs}
+
+
+def group_exposure(invs: list[dict]) -> dict:
+    """자회사 8곳 보유를 합친 그룹 전체 종목·업종 비중(2026-12-23). 여러 방식을 함께 따라 할 때의 쏠림 확인용."""
+    total = sum(i["nav"] for i in invs) or 1
+    by: dict[str, dict] = {}
+    for i in invs:
+        for h in i["holdings"]:
+            b = by.setdefault(h["code"], {"code": h["code"], "name": h["name"], "value": 0, "holders": []})
+            b["value"] += h["value"]
+            b["holders"].append(i["name"])
+    inds = _industries(list(by))
+    ind_sum: dict[str, float] = {}
+    for c, b in by.items():
+        ind_sum[inds.get(c) or "업종 미상"] = ind_sum.get(inds.get(c) or "업종 미상", 0) + b["value"]
+    invested = sum(b["value"] for b in by.values())
+    stocks = sorted(by.values(), key=lambda b: -b["value"])
+    return {"invested_pct": invested / total * 100,
+            "stocks": [{"name": b["name"], "pct": b["value"] / total * 100, "holders": b["holders"]} for b in stocks[:8]],
+            "industries": [{"name": k, "pct": v / total * 100} for k, v in sorted(ind_sum.items(), key=lambda kv: -kv[1])[:6]]}
+
+
+def _industries(codes: list[str]) -> dict[str, str]:
+    if not codes:
+        return {}
+    try:
+        with _conn() as conn:
+            rows = conn.execute(text("SELECT code, industry FROM universe_screen_daily "
+                                     "WHERE date=(SELECT max(date) FROM universe_screen_daily)")).fetchall()
+            names = {str(a): str(b or "") for a, b in conn.execute(text("SELECT DISTINCT ind_no, name FROM industry_daily")).fetchall()}
+        m = {c: names.get(str(ind), "") for c, ind in rows if ind}
+        return {c: m.get(c, "") for c in codes}
+    except Exception:
+        return {}
+
+
+def review_items(invs: list[dict], group: dict, cfg: dict) -> list[dict]:
+    """월간 점검표(2026-12-23): 회장이 매월 첫 주에 볼 항목. 조치는 자동이 아니라 사용자 판단."""
+    out = []
+    g = cfg["graduation"]
+    for i in invs:
+        if i["mdd_pct"] <= g.get("max_mdd_pct", -20):
+            out.append({"level": "red", "who": i["name"], "text": f"퇴출 기준 도달 — 최대낙폭 {i['mdd_pct']:.1f}%"})
+        if i["days"] >= 63 and i["twin_beat_pct"] is not None and i["twin_beat_pct"] < 20:
+            out.append({"level": "amber", "who": i["name"],
+                        "text": f"퇴출 후보 — 3개월 넘게 무작위 쌍둥이의 {i['twin_beat_pct']:.0f}%만 앞섬"})
+        if i["fail_pct"] > g.get("max_judgment_fail_pct", 5):
+            out.append({"level": "amber", "who": i["name"], "text": f"AI 판단 불가 잦음 — {i['fail_days']}일({i['fail_pct']:.0f}%)"})
+        if i["graduation"] in ("재확인 중", "통과"):
+            out.append({"level": "green", "who": i["name"], "text": f"졸업 {i['graduation']} — " + "; ".join(i["graduation_why"])})
+    for st in group["stocks"]:
+        if st["pct"] >= 15:
+            out.append({"level": "amber", "who": "그룹 전체", "text": f"{st['name']} 쏠림 {st['pct']:.0f}% ({len(st['holders'])}곳 보유)"})
+    for ind in group["industries"]:
+        if ind["pct"] >= 35 and ind["name"] != "업종 미상":
+            out.append({"level": "amber", "who": "그룹 전체", "text": f"{ind['name']} 업종 쏠림 {ind['pct']:.0f}%"})
+    return out
 
 
 # ── 화면 캐시 (2026-12-21) ─────────────────────────────────────
@@ -505,6 +695,26 @@ def refresh_cache() -> dict:
     return data
 
 
+def warnings() -> list[str]:
+    """앱 상단 경고(매번 새로 읽음): AI 크레딧 부족, 오늘 AI 판단 불가, 체결가 불일치 보류."""
+    out = []
+    try:
+        with _conn() as conn:
+            rows = dict(conn.execute(text("SELECT key, value FROM system_settings WHERE key IN ('llm.credit','league.run.flags')")).fetchall())
+        cr = json.loads(rows.get("llm.credit") or "null")
+        if cr and cr.get("remaining") is not None and cr["remaining"] < 3:
+            out.append(f"AI 크레딧({cr.get('provider')}) 잔액 ${cr['remaining']:.2f} — 충전이 필요합니다. 소진되면 그날 자회사 판단이 '판단 불가'로 기록됩니다.")
+        fl = json.loads(rows.get("league.run.flags") or "null")
+        if fl and fl.get("llm_fail"):
+            out.append(f"{fl['date']} AI 판단 불가 {fl['llm_fail']}곳 — 성적표에서 관망과 구분해 집계합니다.")
+        if fl and fl.get("price_blocked"):
+            nm = _names(fl["price_blocked"])
+            out.append(f"{fl['date']} 체결가 불일치로 보류: " + ", ".join(nm.get(c, c) for c in fl["price_blocked"][:6]))
+    except Exception:
+        pass
+    return out
+
+
 def cached_snapshot() -> dict:
     """저장된 화면 데이터가 최신(같은 버전·같은 정산일)이면 그대로, 아니면 새로 계산해 저장한다."""
     from services.league.engine import LEAGUE_VERSION
@@ -515,10 +725,13 @@ def cached_snapshot() -> dict:
         if obj and obj.get("version") == LEAGUE_VERSION and obj["data"].get("day") == _latest_day():
             data = obj["data"]
             data["run"] = last_run()          # 실행 상태 배너는 항상 최신으로
+            data["warnings"] = warnings()
             return data
     except Exception as e:
         logger.warning("[투자운영사] 화면 캐시 읽기 실패(재계산): %s", e)
-    return refresh_cache()
+    data = refresh_cache()
+    data["warnings"] = warnings()
+    return data
 
 
 # ── 모회사 화면 (2026-12-21: 텔레그램 정기 브리핑 발송을 끈 대신 앱에서 확인) ──────────────

@@ -221,6 +221,7 @@ stock_recommendations = Table("stock_recommendations", metadata,
     Column("return_pct",   Float),
     Column("result",       Text),
     Column("conviction",   Text),   # CEO 확신도(high/medium/low) — 확신도 보정용 (2026-10-13)
+    Column("parent_version", Text), # 추천을 낸 모회사 로직 버전(settings.PARENT_VERSION, 2026-12-23)
     Column("created_at",   Text,    server_default=text("CURRENT_TIMESTAMP")),
 )
 
@@ -762,6 +763,7 @@ ai_inv_benchmarks = Table("ai_inv_benchmarks", metadata,
     Column("date",       Text,  primary_key=True),
     Column("kospi",      Float),                        # KOSPI 종가
     Column("base_rate",  Float),                        # 한국은행 기준금리(연 %)
+    Column("regime",     Text),                         # 시장 국면 상승/횡보/하락 (2026-12-23, market.kospi_regime)
     Column("created_at", Text,  server_default=text("CURRENT_TIMESTAMP")),
 )
 
@@ -802,6 +804,8 @@ _SCREEN_EXTRA_COLS = {
                               ("ret_1m", "REAL"), ("ret_3m", "REAL"), ("industry", "TEXT")),
     "us_screen_daily": (("eps", "REAL"), ("fwd_eps", "REAL"), ("buy_ratio", "REAL"), ("analysts", "REAL"), ("ret_3m", "REAL")),
     "ai_inv_trades": (("reason", "TEXT"), ("ref_price", "REAL"), ("hold_days", "INTEGER")),   # 2026-12-17 리그 확장(개발 DB 보강)
+    "ai_inv_benchmarks": (("regime", "TEXT"),),                     # 2026-12-23 시장 국면
+    "stock_recommendations": (("parent_version", "TEXT"),),         # 2026-12-23 모회사 버전
 }
 
 
