@@ -320,9 +320,11 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
         cfg = start_league(day, M.fetch_kospi_close(day), M.fetch_base_rate())
     cfg = amend_config(cfg, day, next_trading_day(day))
     today_bars = {c: i for c, i in ind.items() if i.get("date") == day}
-    blocked, unverified = _cross_check_prices(today_bars, states, todays, day)
-    for c in blocked:
-        today_bars.pop(c, None)
+    fixed, unverified = _cross_check_prices(today_bars, states, todays, day)
+    for c, nb in fixed.items():                 # 두 출처가 다르면 네이버(거래소 집계) 일봉으로 바로잡는다
+        today_bars[c] = {**today_bars[c], **nb}
+        ind[c] = {**ind[c], **nb}
+    blocked = list(fixed)
     opens = {c: i["open"] for c, i in today_bars.items()}
     closes = {c: i["close"] for c, i in today_bars.items()}
 
@@ -387,7 +389,7 @@ def run_daily(day: str | None = None, fetcher=None, llm=None) -> dict:
     detail = (f"스냅샷 {snap}, 일봉 {fresh}/{len(codes)}, 직전가 대체 {stale_total}, KOSPI {kospi}, "
               f"모회사 자료 {'있음' if pkg['available'] else '없음'}(추천 {len(pkg['recs'])}건), "
               f"모회사 추종 신규 {len(parent_orders.get('parent', []))}건, 국면 {regime or 'N/A'}, "
-              f"AI 판단 불가 {n_fail}곳, 체결가 교차확인 보류 {len(blocked)}·미확인 {unverified}")
+              f"AI 판단 불가 {n_fail}곳, 일봉 교차확인 네이버로 정정 {len(blocked)}·미확인 {unverified}")
     _save_run_flags(day, blocked, n_fail)
     try:
         from services.league.report import update_graduation_tracking
@@ -407,9 +409,10 @@ PRICE_TOL_PCT = 2.0    # 야후·네이버 시가/종가가 이보다 다르면 
 PRICE_CHECK_MAX = 150
 
 
-def _cross_check_prices(bars: dict, states: dict, todays: dict, day: str) -> tuple[list[str], int]:
-    """(보류 종목, 확인 못 한 수). 본 투자자·규칙만 그림자의 주문·보유 종목만 네이버와 대조한다
-    (쌍둥이 800명의 종목까지 대조하면 호출이 수천 건 — 쌍둥이는 같은 보류 목록을 공유해 조건이 같아진다)."""
+def _cross_check_prices(bars: dict, states: dict, todays: dict, day: str) -> tuple[dict[str, dict], int]:
+    """({바로잡을 종목: 네이버 일봉}, 확인 못 한 수). 본 투자자·규칙만 그림자의 주문·보유 종목만 네이버와 대조한다
+    (쌍둥이 800명의 종목까지 대조하면 호출이 수천 건 — 바로잡은 일봉은 쌍둥이도 같이 쓰므로 조건이 같아진다).
+    2026-12-23 첫 운영: 불일치 3건 모두 야후 쪽이 틀림(시가=고가로 찍힌 미완성 봉, 전날 봉) → 보류 대신 네이버 값 사용."""
     from clients.naver_client import stock_day_bar
     codes = set()
     for pf, st in states.items():
@@ -418,19 +421,19 @@ def _cross_check_prices(bars: dict, states: dict, todays: dict, day: str) -> tup
         codes |= set(st["positions"])
         codes |= {o["code"] for o in todays.get(pf, [])}
     codes = sorted(c for c in codes if c in bars and c != ETF_CODE)[:PRICE_CHECK_MAX]
-    blocked, unverified = [], 0
+    fixed, unverified = {}, 0
     for c in codes:
         nb = stock_day_bar(c, day)
-        if not nb:
+        if not nb or not all(nb.get(k) for k in ("open", "high", "low", "close")):
             unverified += 1
             continue
         yb = bars[c]
         for k in ("open", "close"):
-            if nb.get(k) and yb.get(k) and abs(yb[k] / nb[k] - 1) * 100 > PRICE_TOL_PCT:
-                blocked.append(c)
-                logger.warning("[투자운영사] 체결가 불일치 %s %s: 야후 %s vs 네이버 %s — 오늘 보류", c, k, yb[k], nb[k])
+            if yb.get(k) and abs(yb[k] / nb[k] - 1) * 100 > PRICE_TOL_PCT:
+                fixed[c] = {k2: nb[k2] for k2 in ("open", "high", "low", "close")}
+                logger.warning("[투자운영사] 일봉 불일치 %s %s: 야후 %s vs 네이버 %s — 네이버 값 사용", c, k, yb[k], nb[k])
                 break
-    return blocked, unverified
+    return fixed, unverified
 
 
 def _save_run_flags(day: str, blocked: list[str], n_fail: int) -> None:

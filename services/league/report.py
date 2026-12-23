@@ -708,7 +708,8 @@ def warnings() -> list[str]:
             out.append(f"{fl['date']} AI 판단 불가 {fl['llm_fail']}곳 — 성적표에서 관망과 구분해 집계합니다.")
         if fl and fl.get("price_blocked"):
             nm = _names(fl["price_blocked"])
-            out.append(f"{fl['date']} 체결가 불일치로 보류: " + ", ".join(nm.get(c, c) for c in fl["price_blocked"][:6]))
+            out.append(f"{fl['date']} 야후·네이버 가격이 달라 네이버(거래소) 값으로 정산: "
+                       + ", ".join(nm.get(c, c) for c in fl["price_blocked"][:6]))
     except Exception:
         pass
     return out

@@ -668,14 +668,14 @@ def test_pinned_model_never_falls_back(monkeypatch):
     assert calls == [("openrouter", "openai/gpt-4.1-mini")]          # 한 곳만, 다른 모델로 안 넘어감
 
 
-def test_price_cross_check_blocks_mismatch(monkeypatch):
+def test_price_cross_check_uses_naver_on_mismatch(monkeypatch):
     from services.league import engine as E
     bars = {"A": {"open": 100, "close": 101}, "B": {"open": 100, "close": 101}, "C": {"open": 50, "close": 50}}
-    naver = {"A": {"open": 100.5, "close": 101}, "B": {"open": 110, "close": 101}}
+    naver = {"A": {"open": 100.5, "high": 102, "low": 99, "close": 101}, "B": {"open": 110, "high": 112, "low": 99, "close": 101}}
     monkeypatch.setattr("clients.naver_client.stock_day_bar", lambda c, d: naver.get(c))
     states = {"pullback": {"positions": {"A": {}}}, "pullback~r00": {"positions": {"C": {}}}}
-    blocked, unverified = E._cross_check_prices(bars, states, {"pullback": [{"code": "B"}]}, "d")
-    assert blocked == ["B"] and unverified == 0                     # 쌍둥이 보유(C)는 대조하지 않는다
+    fixed, unverified = E._cross_check_prices(bars, states, {"pullback": [{"code": "B"}]}, "d")
+    assert list(fixed) == ["B"] and fixed["B"]["open"] == 110 and unverified == 0   # 네이버 값으로 정정, 쌍둥이 보유(C)는 대조 안 함
 
 
 def test_recommendation_saves_parent_version():
